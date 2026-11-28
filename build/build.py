@@ -305,104 +305,66 @@ def main() -> int:
     ap.add_argument("--check", action="store_true", help="validate tokens only")
     args = ap.parse_args()
 
-    core_paths = list((TOKENS / "core").glob("*.json"))
-    comp_paths = list((TOKENS / "component").glob("*.json"))
     # semantic files are named <palette>.<mode>.tokens.json -> key "professional.light"
     theme_paths = {p.stem.replace(".tokens", ""): p
                    for p in sorted((TOKENS / "semantic").glob("*.tokens.json"))}
-
-    core = flatten(load_tree(core_paths))
-    comp_raw = flatten(load_tree(comp_paths))
+    core = flatten(load_tree(list((TOKENS / "core").glob("*.json"))))
+    comp_raw = flatten(load_tree(list((TOKENS / "component").glob("*.json"))))
     themes = {name: flatten(load_tree([p])) for name, p in theme_paths.items() if p.exists()}
-
+    built = {t: resolve_aliases({**core, **sem, **comp_raw}) for t, sem in themes.items()}
     print(f"tokens: core={len(core)} component={len(comp_raw)} "
           + " ".join(f"{k}={len(v)}" for k, v in themes.items()))
-
-    built = {}
-    for theme, sem in themes.items():
-        merged = {**core, **sem, **comp_raw}
-        built[theme] = resolve_aliases(merged)
 
     print("\ncontrast checks:")
     problems = []
     for theme in built:
         print(f" [{theme}]")
         problems += run_contrast(built[theme], theme.split(".")[-1])
-
-    # Phase 2: Alpha compositing validation
-    problems += validate_alpha_compositing(built)
+    problems += validate_alpha_compositing(built)  # Phase 2
 
     if args.check:
-        if problems:
-            print("\nFAILED: " + "; ".join(problems))
-            return 1
-        print("\nAll checks passed.")
-        return 0
-
-    for sub in ["css", "tailwind", "ts", "json", "office", "docs"]:
-        (DIST / sub).mkdir(parents=True, exist_ok=True)
+        print("\nFAILED: " + "; ".join(problems) if problems else "\nAll checks passed.")
+        return 1 if problems else 0
 
     palettes = sorted({k.split(".")[0] for k in built})
     default = "professional" if "professional" in palettes else palettes[0]
-    written: set[pathlib.Path] = set()
-
-    def key(palette, mode):
-        return f"{palette}.{mode}"
-
-    # one CSS file per palette; the default palette also owns :root
+    jobs: list[tuple[Path, str]] = []
     for palette in palettes:
-        light_k, dark_k = key(palette, "light"), key(palette, "dark")
-        if palette == default:
-            name, root_sel = "tokens.css", ":root"
-        else:
-            name, root_sel = f"tokens-{palette}.css", f'[data-palette="{palette}"]'
+        light_k, dark_k = f"{palette}.light", f"{palette}.dark"
         if light_k not in built:
             continue
-        blocks = [emit_css(built[light_k], root_sel,
-                           f"/* Signal — {palette} (generated) */\n")]
+        suffix = "" if palette == default else f"-{palette}"
+        root_sel = ":root" if palette == default else f'[data-palette="{palette}"]'
+        blocks = [emit_css(built[light_k], root_sel, f"/* Signal — {palette} (generated) */\n")]
         if dark_k in built:
             # Dark rules are always palette-scoped: a bare [data-theme="dark"]
             # would leak Professional dark tokens into adventurous documents
             # that set data-theme="dark" (M3 S4). :root keeps working for
             # documents that carry no data-palette at all.
-            sel = (':root[data-theme="dark"]:not([data-palette]), '
-                   '[data-palette="professional"][data-theme="dark"]'
-                   if palette == default else
-                   f'[data-palette="{palette}"][data-theme="dark"]')
-            blocks.append(emit_css(built[dark_k], sel,
-                                   f"/* Signal — {palette} dark (generated) */\n"))
-        path = DIST / "css" / name
-        path.write_text("\n".join(blocks), encoding="utf-8")
-        written.add(path)
+            scoped = f'[data-palette="{palette}"][data-theme="dark"]'
+            sel = f':root[data-theme="dark"]:not([data-palette]), {scoped}' if palette == default else scoped
+            blocks.append(emit_css(built[dark_k], sel, f"/* Signal — {palette} dark (generated) */\n"))
+        name = "tokens.css" if palette == default else f"tokens-{palette}.css"
+        jobs.append((DIST / "css" / name, "\n".join(blocks)))
+        label = ("navy / teal / sage / olive / ivory" if palette == "professional"
+                 else "cream / sand / orange / charcoal")
+        jobs += [
+            (DIST / f"tailwind/preset{suffix}.js", emit_tailwind(built[light_k])),
+            (DIST / f"ts/tokens{suffix}.ts", emit_ts(built[light_k])),
+            (DIST / f"office/theme-scheme{suffix}.xml", emit_office_theme(built[light_k])),
+            (DIST / "docs" / f"index{suffix}.html",
+             emit_docs(built[light_k], built.get(dark_k, {}), label)),
+        ]
 
-    for palette in palettes:
-        k = key(palette, "light")
-        if k not in built:
-            continue
-        suffix = "" if palette == default else f"-{palette}"
-        for rel, text in (
-            (f"tailwind/preset{suffix}.js", emit_tailwind(built[k])),
-            (f"ts/tokens{suffix}.ts", emit_ts(built[k])),
-            (f"office/theme-scheme{suffix}.xml", emit_office_theme(built[k])),
-        ):
-            path = DIST / rel
-            path.write_text(text, encoding="utf-8")
-            written.add(path)
-        label = "navy / teal / sage / olive / ivory" if palette == "professional" \
-                else "cream / sand / orange / charcoal"
-        path = DIST / "docs" / f"index{suffix}.html"
-        path.write_text(emit_docs(built[k], built.get(key(palette, "dark"), {}), label),
-                        encoding="utf-8")
-        written.add(path)
-
-    json_path = DIST / "json" / "tokens.resolved.json"
-    json_path.write_text(emit_json(built), encoding="utf-8")
-    written.add(json_path)
+    jobs.append((DIST / "json/tokens.resolved.json", emit_json(built)))
+    for path, text in jobs:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
 
     # dist/ must contain exactly what this run generated; anything else is stale
     # from an older emitter (e.g. the retired tokens-dark.css) and would ship
     # wrong values that no contrast check ever sees.
-    for stale in sorted(set(DIST.rglob("*")) - written):
+    for stale in sorted(set(DIST.rglob("*")) - {path for path, _ in jobs}):
         if stale.is_file():
             stale.unlink()
             print(f"removed stale {stale.relative_to(DIST)}")
@@ -411,8 +373,7 @@ def main() -> int:
     print(f"\nwrote {len(list(DIST.rglob('*.*')))} files, {count:,} bytes into dist/")
     if problems:
         print("WARNING: contrast failures: " + "; ".join(problems))
-        return 1
-    return 0
+    return 1 if problems else 0
 
 
 if __name__ == "__main__":
