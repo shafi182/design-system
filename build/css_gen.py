@@ -6,7 +6,19 @@ Variables are embedded in HTML <style> blocks with [data-palette][data-theme] se
 """
 
 import json
+import re
 from typing import Dict, Tuple
+
+
+def kebab(name: str) -> str:
+    """``type.family.heading`` / ``fontFamily`` -> ``type-family-heading`` / ``font-family``."""
+    name = name.replace("_", "-")
+    name = re.sub(r"(?<=[a-z0-9])([A-Z])", r"-\1", name)
+    return name.replace(".", "-").lower()
+
+
+def var_name(name: str) -> str:
+    return "--ds-" + kebab(name)
 
 
 def token_name_to_css_var(token_name: str) -> str:
@@ -98,6 +110,24 @@ def serialize_css_value(value, token: str = "<token>") -> str:
             raise ValueError(f"{token}: token string contains CSS delimiters: {value!r}")
         return value
     raise ValueError(f"{token}: unserializable token value {value!r} (shape: {type(value).__name__})")
+
+
+def emit_css(tokens: dict[str, dict], selector: str, header: str) -> str:
+    """Render one CSS block; every declaration goes through the canonical serializer."""
+    lines = [header, f"{selector} {{"]
+    groups: dict[str, list[str]] = {}
+    for name in sorted(tokens):
+        top = name.split(".")[0]
+        groups.setdefault(top, []).append(name)
+    for top in sorted(groups):
+        lines.append(f"  /* {top} */")
+        for name in groups[top]:
+            lines.append(f"  {var_name(name)}: {serialize_css_value(tokens[name]['$value'], name)};")
+        lines.append("")
+    if lines[-1] == "":
+        lines.pop()
+    lines.append("}")
+    return "\n".join(lines) + "\n"
 
 
 def flatten_tokens(token_dict: Dict, *, strict: bool = False) -> Dict:

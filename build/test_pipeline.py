@@ -231,6 +231,7 @@ class TestLoaderAndAliases(unittest.TestCase):
         self.assertEqual(ctx.exception.args[0], "alias cycle: a -> a")
 
     def test_current_lax_shadow_missing_spread_raises_keyerror(self):
+        """M8.3: was KeyError('spread') via the lax adapter; now strict ValueError."""
         node = {
             "$type": "shadow",
             "$value": {
@@ -240,13 +241,17 @@ class TestLoaderAndAliases(unittest.TestCase):
                 "color": "#142C3614",
             },
         }
-        with self.assertRaises(KeyError) as ctx:
+        with self.assertRaises(ValueError) as ctx:
             build.css_value(node)
-        self.assertEqual(ctx.exception.args[0], "spread")
+        self.assertIn("unserializable token value", str(ctx.exception))
+        self.assertIn("(shape: dict[", str(ctx.exception))
 
     def test_current_lax_dimension_string_value_coerces(self):
+        """M8.3: was '12px' coercion via the lax adapter; now strict ValueError."""
         node = {"$type": "dimension", "$value": {"value": "12", "unit": "px"}}
-        self.assertEqual(build.css_value(node), "12px")
+        with self.assertRaises(ValueError) as ctx:
+            build.css_value(node)
+        self.assertIn("non-numeric dimension value", str(ctx.exception))
 
 
 # ---------------------------------------------------------------- section B
@@ -567,76 +572,68 @@ class TestFrozenBaseline(unittest.TestCase):
         }
         shadow_no_spread = {key: value for key, value in shadow_full.items() if key != "spread"}
 
-        # (label, node, today's lax adapter result, canonical ValueError substring)
+        # M8.3: build.css_value() now delegates to the canonical serializer, so the
+        # adapter column is gone — both paths must reject with ValueError.
+        # (label, node, canonical ValueError substring)
+        # Exception-type changes recorded by M8.3: row21 KeyError("unit") -> ValueError,
+        # row22 KeyError("spread") -> ValueError, row26 TypeError -> ValueError.
         lax_rows = [
-            ("test_current_lax_row12_empty_string", {"$type": "color", "$value": ""}, "", "empty token value"),
-            ("test_current_lax_row13_semicolon", {"$type": "color", "$value": "a;b"}, "a;b", "CSS delimiters"),
-            ("test_current_lax_row14_newline", {"$type": "color", "$value": "a\nb"}, "a\nb", "CSS delimiters"),
-            ("test_current_lax_row15_braces", {"$type": "color", "$value": "a{b}"}, "a{b}", "CSS delimiters"),
-            ("test_current_lax_row16_bool", {"$type": "number", "$value": True}, "True", "(shape: bool)"),
-            ("test_current_lax_row17_none", {"$type": "color", "$value": None}, "None", "unserializable token value None"),
+            ("test_current_lax_row12_empty_string", {"$type": "color", "$value": ""}, "empty token value"),
+            ("test_current_lax_row13_semicolon", {"$type": "color", "$value": "a;b"}, "CSS delimiters"),
+            ("test_current_lax_row14_newline", {"$type": "color", "$value": "a\nb"}, "CSS delimiters"),
+            ("test_current_lax_row15_braces", {"$type": "color", "$value": "a{b}"}, "CSS delimiters"),
+            ("test_current_lax_row16_bool", {"$type": "number", "$value": True}, "(shape: bool)"),
+            ("test_current_lax_row17_none", {"$type": "color", "$value": None}, "unserializable token value None"),
             (
                 "test_current_lax_row18_dimension_string_number",
                 {"$type": "dimension", "$value": {"value": "12", "unit": "px"}},
-                "12px",
                 "non-numeric dimension value",
             ),
             (
                 "test_current_lax_row19_dimension_bad_unit",
                 {"$type": "dimension", "$value": {"value": 12, "unit": "px;}"}},
-                "12px;}",
                 "invalid dimension unit",
             ),
             (
                 "test_current_lax_row20_dimension_empty_unit",
                 {"$type": "dimension", "$value": {"value": 12, "unit": ""}},
-                "12",
                 "invalid dimension unit",
             ),
             (
                 "test_current_lax_row21_dimension_missing_unit",
                 {"$type": "dimension", "$value": {"value": 12}},
-                KeyError("unit"),
                 "(shape: dict['value'])",
             ),
             (
                 "test_current_lax_row22_shadow_missing_spread",
                 {"$type": "shadow", "$value": shadow_no_spread},
-                KeyError("spread"),
                 "unserializable token value",
             ),
             (
                 "test_current_lax_row23_shadow_empty_color",
                 {"$type": "shadow", "$value": {**shadow_full, "color": ""}},
-                "0px 1px 3px 0px ",
                 "invalid shadow color",
             ),
-            ("test_current_lax_row24_font_list_empty", {"$type": "fontFamily", "$value": []}, "", "empty font-family list"),
+            ("test_current_lax_row24_font_list_empty", {"$type": "fontFamily", "$value": []}, "empty font-family list"),
             (
                 "test_current_lax_row25_font_entry_apostrophe",
                 {"$type": "fontFamily", "$value": ["O'Brien"]},
-                "O'Brien",
                 "invalid font-family entry",
             ),
-            ("test_current_lax_row26_font_entry_int", {"$type": "fontFamily", "$value": [1]}, TypeError(), "invalid font-family entry"),
-            ("test_current_lax_row27_dict_value", {"$type": "color", "$value": {"a": 1}}, "{'a': 1}", "unserializable token value"),
-            ("test_current_lax_row28_object_value", {"$type": "color", "$value": _Opaque()}, "OBJ", "unserializable token value"),
+            ("test_current_lax_row26_font_entry_int", {"$type": "fontFamily", "$value": [1]}, "invalid font-family entry"),
+            ("test_current_lax_row27_dict_value", {"$type": "color", "$value": {"a": 1}}, "unserializable token value"),
+            ("test_current_lax_row28_object_value", {"$type": "color", "$value": _Opaque()}, "unserializable token value"),
         ]
 
-        for label, node, adapter_expect, canonical_substring in lax_rows:
+        for label, node, canonical_substring in lax_rows:
             with self.subTest(row=label):
-                if isinstance(adapter_expect, BaseException):
-                    with self.assertRaises(type(adapter_expect)) as ctx:
-                        build.css_value(node)
-                    # TypeError's message is interpreter-dependent (3.14 says
-                    # "not a container or iterable"); the contract is the type.
-                    if str(adapter_expect):
-                        self.assertEqual(str(ctx.exception), str(adapter_expect))
-                else:
-                    self.assertEqual(build.css_value(node), adapter_expect)
+                with self.assertRaises(ValueError) as adapter_ctx:
+                    build.css_value(node, label)
                 with self.assertRaises(ValueError) as ctx:
                     css_gen.serialize_css_value(node["$value"], label)
                 self.assertIn(canonical_substring, str(ctx.exception))
+                # Adapter must be a pure delegation: identical message for identical name.
+                self.assertEqual(str(adapter_ctx.exception), str(ctx.exception))
 
 
 # ---------------------------------------------------------------- baseline emitter
