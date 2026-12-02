@@ -228,3 +228,15 @@ jobs:
         run: python build/validate_palette_identity.py --self-test
       - name: Palette identity test suite (39 cases)
         run: python build/test_palette_identity.py
+      - name: Pipeline and characterization tests
+        run: python build/test_pipeline.py
+      - name: Validator self-test (M8.5.1 error paths, token contract)
+        run: python build/validate_artifacts.py --self-test
+      - name: TypeScript semantic validation
+        run: python build/validate_artifacts.py --ts
+      - name: Office XML validation
+        run: python build/validate_artifacts.py --office
+      - name: PPTX shape-model validation
+        run: python build/validate_artifacts.py --pptx
+      - name: Validator regression suite (15 cases)
+        run: python build/test_validate_artifacts.py
