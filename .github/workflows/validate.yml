@@ -216,6 +216,8 @@ jobs:
         run: python build/build.py --check
       - name: Structure validation (resolved tokens + CSS output)
         run: python build/validate_structure.py
+      - name: Baseline verifier regression tests
+        run: python build/test_verify_baselines.py
       - name: Baseline verification
         run: python build/verify_baselines.py
       - name: Compositing tests (38 cases)
