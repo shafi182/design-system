@@ -17,6 +17,7 @@ Exit code:
 
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -36,6 +37,189 @@ def artifact_key(path: str) -> str:
     return name
 
 
+_ARTIFACT_RULES = (
+    # Keys encode their artifact family.  `preview-*` keys (including
+    # `preview-analyst-*`) are HTML; `pitch-deck-*` and `analyst-*` are PPTX.
+    # Keep these rules mutually exclusive; ambiguous keys are rejected below.
+    ("preview-", ".html"),
+    ("pitch-deck-", ".pptx"),
+    ("analyst-", ".pptx"),
+)
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+_KEY_SUFFIX_RE = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
+
+# Explicit M7.1 baseline contract.  This is deliberately a key-by-key
+# contract, not a generic minimum-count rule: the manifest must contain
+# exactly these 12 keys, with exactly the four authorized null entries and
+# eight non-null artifacts.
+_EXPECTED_NULL_KEYS = frozenset(
+    {
+        "pitch-deck-consulting",
+        "analyst-consulting",
+        "preview-consulting",
+        "preview-analyst-consulting",
+    }
+)
+_EXPECTED_NON_NULL_KEYS = frozenset(
+    {
+        "pitch-deck-professional",
+        "pitch-deck-adventurous",
+        "analyst-professional",
+        "analyst-adventurous",
+        "preview-professional",
+        "preview-adventurous",
+        "preview-analyst-professional",
+        "preview-analyst-adventurous",
+    }
+)
+_EXPECTED_BASELINE_KEYS = _EXPECTED_NULL_KEYS | _EXPECTED_NON_NULL_KEYS
+
+
+def _artifact_suffix(key: str) -> str:
+    """Return the artifact suffix for a fully validated baseline key."""
+    if not isinstance(key, str) or not key:
+        raise ValueError(f"invalid baseline key {key!r}: key must be a non-empty string")
+    if "/" in key or "\\" in key or key in {".", ".."}:
+        raise ValueError(
+            f"invalid baseline key {key!r}: path separators or dot segments are not allowed"
+        )
+
+    matches = [
+        (prefix, suffix)
+        for prefix, suffix in _ARTIFACT_RULES
+        if key.startswith(prefix)
+    ]
+    if len(matches) != 1:
+        raise ValueError(
+            f"invalid baseline key {key!r}: expected exactly one artifact naming rule"
+        )
+
+    prefix, suffix = matches[0]
+    variant = key[len(prefix):]
+    if not _KEY_SUFFIX_RE.fullmatch(variant):
+        raise ValueError(
+            f"invalid baseline key {key!r}: suffix after {prefix!r} must be "
+            "non-empty alphanumeric/hyphen segments"
+        )
+    return suffix
+
+
+def expected_artifact_name(key: str) -> str:
+    """Return the exact artifact filename for a baseline key."""
+    return f"{key}{_artifact_suffix(key)}"
+
+
+def _validate_expected_hash(key: str, expected_hash: str) -> str:
+    if (
+        not isinstance(expected_hash, str)
+        or len(expected_hash) != 64
+        or any(ch not in _HEX_DIGITS for ch in expected_hash)
+    ):
+        raise ValueError(
+            f"invalid baseline hash for {key!r}: expected 64 hexadecimal characters"
+        )
+    return expected_hash.lower()
+
+
+def _resolve_artifact_directory(search_dir: Path) -> Path:
+    """Return the real examples directory without following a directory symlink."""
+    if search_dir.is_symlink():
+        raise ValueError(
+            f"expected artifact directory must not be a symlink: {search_dir}"
+        )
+    if not search_dir.exists():
+        raise FileNotFoundError(
+            f"expected artifact directory not found: {search_dir}"
+        )
+    if not search_dir.is_dir():
+        raise ValueError(
+            f"expected artifact directory is not a directory: {search_dir}"
+        )
+    resolved = search_dir.resolve()
+    if resolved != search_dir.absolute():
+        raise ValueError(
+            "expected artifact directory must not traverse symlinked path "
+            f"components: {search_dir}"
+        )
+    return resolved
+
+
+def resolve_artifact(key: str, search_dir: Path) -> Path:
+    """Resolve a baseline key to its exact artifact path, without globbing."""
+    expected_name = expected_artifact_name(key)
+    search_dir = _resolve_artifact_directory(search_dir)
+    artifact_path = search_dir / expected_name
+    if artifact_path.is_symlink():
+        raise ValueError(f"expected artifact must not be a symlink: {artifact_path}")
+    if not artifact_path.exists():
+        raise FileNotFoundError(f"expected artifact not found: {artifact_path}")
+    if not artifact_path.is_file():
+        raise ValueError(f"expected artifact is not a regular file: {artifact_path}")
+    if artifact_path.resolve().parent != search_dir:
+        raise ValueError(
+            f"expected artifact is outside {search_dir}: {artifact_path}"
+        )
+    return artifact_path
+
+
+def _validate_manifest_contract(baselines: dict) -> list[tuple[str, str]]:
+    """Validate the explicit baseline manifest contract."""
+    if not baselines:
+        return [("manifest", "baseline manifest is empty")]
+
+    failures = []
+    actual_keys = set(baselines)
+    missing_keys = _EXPECTED_BASELINE_KEYS - actual_keys
+    unexpected_keys = actual_keys - _EXPECTED_BASELINE_KEYS
+    if missing_keys:
+        failures.append(
+            (
+                "manifest",
+                f"missing baseline keys: {', '.join(sorted(missing_keys))}",
+            )
+        )
+    if unexpected_keys:
+        failures.append(
+            (
+                "manifest",
+                f"unexpected baseline keys: {', '.join(sorted(unexpected_keys))}",
+            )
+        )
+
+    null_keys = {key for key, value in baselines.items() if value is None}
+    missing_null_keys = _EXPECTED_NULL_KEYS - null_keys
+    unexpected_null_keys = null_keys - _EXPECTED_NULL_KEYS
+    if missing_null_keys:
+        failures.append(
+            (
+                "manifest",
+                "missing expected null baseline keys: "
+                f"{', '.join(sorted(missing_null_keys))}",
+            )
+        )
+    if unexpected_null_keys:
+        failures.append(
+            (
+                "manifest",
+                "unexpected null baseline keys: "
+                f"{', '.join(sorted(unexpected_null_keys))}",
+            )
+        )
+
+    non_null_count = len(baselines) - len(null_keys)
+    if non_null_count == 0:
+        failures.append(("manifest", "no non-null baseline entries"))
+    elif non_null_count != len(_EXPECTED_NON_NULL_KEYS):
+        failures.append(
+            (
+                "manifest",
+                f"expected {len(_EXPECTED_NON_NULL_KEYS)} non-null baseline "
+                f"entries, found {non_null_count}",
+            )
+        )
+    return failures
+
+
 def verify_baselines(baseline_file: Path) -> int:
     """Verify all baselines. Returns 0 if pass, 1 if fail."""
     repo_root = baseline_file.parent
@@ -44,31 +228,42 @@ def verify_baselines(baseline_file: Path) -> int:
         print(f"✗ Baseline file not found: {baseline_file}")
         return 1
     
-    baselines = json.loads(baseline_file.read_text())
-    failures = []
+    try:
+        baselines = json.loads(baseline_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        print(f"✗ Cannot read baseline manifest: {exc}")
+        return 1
+    if not isinstance(baselines, dict):
+        print("✗ Baseline manifest must be a JSON object")
+        return 1
+
+    failures = _validate_manifest_contract(baselines)
     success_count = 0
     
     print("Verifying baselines:")
     print()
+
+    for key, reason in failures:
+        print(f"✗ {key} — {reason}")
     
     for key, expected_hash in baselines.items():
+        try:
+            _artifact_suffix(key)
+        except ValueError as exc:
+            print(f"✗ {key} — {exc}")
+            failures.append((key, str(exc)))
+            continue
+
         if expected_hash is None:
             print(f"⊘ {key} — baseline not available (skipped)")
             continue
-        
-        # Find artifact file
-        artifact_path = None
-        artifact_found = False
-        for search_dir in [repo_root / "examples"]:
-            candidates = list(search_dir.glob(f"*{key}*"))
-            if candidates:
-                artifact_path = candidates[0]
-                artifact_found = True
-                break
-        
-        if not artifact_found:
-            print(f"✗ {key} — artifact not found")
-            failures.append((key, "artifact not found"))
+
+        try:
+            expected_hash = _validate_expected_hash(key, expected_hash)
+            artifact_path = resolve_artifact(key, repo_root / "examples")
+        except (ValueError, OSError) as exc:
+            print(f"✗ {key} — {exc}")
+            failures.append((key, str(exc)))
             continue
         
         # Compute hash

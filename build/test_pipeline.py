@@ -1,0 +1,708 @@
+#!/usr/bin/env python3
+"""M8.1 — pipeline / serializer regression suite (22 tests).
+
+Sections (plan §8.1), 7 + 6 + 4 + 5 = 22:
+
+A. loader / alias semantics (7)
+   1  test_missing_token_file_raises_filenotfound
+   2  test_malformed_json_raises_decode_error
+   3  test_alias_target_missing_raises_keyerror
+   4  test_alias_cycle_two_nodes_raises_keyerror
+   5  test_self_alias_raises_keyerror
+   6  test_current_lax_shadow_missing_spread_raises_keyerror
+   7  test_current_lax_dimension_string_value_coerces
+
+B. resolution / merge / flatten (6)
+   8  test_alias_chain_twenty_hops_inherits_type
+   9  test_thousand_tokens_flatten_resolve_serialize_under_two_seconds
+   10 test_merge_precedence_component_over_semantic_over_core
+   11 test_flatten_skips_metadata_and_bare_groups
+   12 test_light_only_cell_dark_lookup_defaults_to_empty
+   13 test_deep_merge_replaces_lists
+
+C. end-to-end build (4)
+   14 test_full_build_reproduces_committed_dist
+   15 test_check_mode_on_real_tree_passes_without_writing
+   16 test_check_mode_fails_on_low_contrast_tamper
+   17 test_stale_artifact_sweep_removes_unknown_file
+
+D. frozen baseline (5)
+   18 test_fixture_integrity
+   19 test_canonical_matches_frozen_baseline                  <- primary independent evidence
+   20 test_adapter_matches_frozen_baseline__secondary         <- secondary adapter assertion
+   21 test_adapter_delegates_to_canonical__not_independent    <- sanity check, NOT evidence
+   22 test_strictness_matrix                                  <- rows 1-28 of plan §6.5
+
+Baseline independence (plan §6.3). ``fixtures/serialized_tokens_v1.json`` is
+generated once from ``build.css_value`` — the *adapter* — at the pre-unification
+commit, and committed. Test 19 never calls the adapter: it compares
+``css_gen.serialize_css_value`` (the canonical serializer) against those frozen
+bytes. Test 20 compares the adapter against the same bytes, so a divergence in
+either implementation fails. Test 21 only asserts the adapter's current
+delegation-by-equality and proves nothing about the baseline.
+
+Rows 12-28 of the strictness matrix are today's lax ``css_value`` behaviour and
+are tagged ``test_current_lax_*`` at the subTest level so M8.3 can flip exactly
+those expectations inside this one test body (plan §6.6; the 22-test budget in
+§8.1 fixes the method count, so the tag lives on the subTest label).
+
+Run:
+    python build/test_pipeline.py -v
+    python -m unittest build.test_pipeline -v
+    python build/test_pipeline.py --emit-baseline [--force]   # regenerate fixture
+
+Nothing here writes inside the repository: every build goes to a ``mkdtemp()``
+tree that is removed afterwards.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import datetime
+import functools
+import hashlib
+import importlib.util
+import io
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+BUILD_DIR = Path(__file__).resolve().parent
+ROOT = BUILD_DIR.parent
+TOKENS = ROOT / "tokens"
+DIST = ROOT / "dist"
+FIXTURE_PATH = BUILD_DIR / "fixtures" / "serialized_tokens_v1.json"
+
+EXPECTED_DIST_FILES = 16
+EXPECTED_DIST_BYTES = 180_776
+# build.py:main reports ``sum(len(p.read_text()))`` — a *character* count, not a
+# byte count. The 16 generated files contain 63 non-ASCII characters, so the
+# printed figure is 180,713 while the on-disk total is 180,776 bytes. Both are
+# asserted below; the printer is out of M8.1 scope (see report, F-13).
+EXPECTED_DIST_REPORTED_CHARS = 180_713
+CELLS = (
+    "adventurous.dark",
+    "adventurous.light",
+    "consulting.dark",
+    "consulting.light",
+    "professional.dark",
+    "professional.light",
+)
+TOKENS_PER_CELL = 191
+TOTAL_INSTANCES = 1146
+BASELINE_SERIALIZER = "build.css_value (pre-unification, e3ff288)"
+
+
+def _load_module(path: Path, name: str):
+    """Load a sibling module by path so the suite works as a script *and* as
+    ``from build import test_pipeline`` (where ``build`` is already the package)."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+build = _load_module(BUILD_DIR / "build.py", "signal_build_under_test")
+css_gen = _load_module(BUILD_DIR / "css_gen.py", "signal_css_gen_under_test")
+
+
+# ---------------------------------------------------------------- helpers
+
+
+def fingerprint(cells: dict[str, dict[str, str]]) -> str:
+    """SHA-256 over ``cell<TAB>name<TAB>value<LF>`` in canonical order."""
+    digest = hashlib.sha256()
+    for cell in CELLS:
+        for name in sorted(cells[cell]):
+            digest.update(f"{cell}\t{name}\t{cells[cell][name]}\n".encode("utf-8"))
+    return digest.hexdigest()
+
+
+@functools.lru_cache(maxsize=1)
+def live_cells() -> dict[str, dict]:
+    """The six resolved cells, built exactly as ``build.py:main`` builds them."""
+    core = build.flatten(build.load_tree(list((TOKENS / "core").glob("*.json"))))
+    comp = build.flatten(build.load_tree(list((TOKENS / "component").glob("*.json"))))
+    themes = {
+        path.stem.replace(".tokens", ""): path
+        for path in sorted((TOKENS / "semantic").glob("*.tokens.json"))
+    }
+    cells = {}
+    for name in CELLS:
+        merged = {**core, **build.flatten(build.load_tree([themes[name]])), **comp}
+        cells[name] = build.resolve_aliases(merged)
+    return cells
+
+
+def load_fixture() -> dict:
+    return json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
+
+
+def fixture_cells() -> dict[str, dict[str, str]]:
+    return load_fixture()["cells"]
+
+
+def _run_main(argv: list[str]) -> tuple[int, str]:
+    """Call ``build.main()`` in-process with ``sys.argv`` patched; return (rc, stdout)."""
+    original = sys.argv[:]
+    sys.argv = list(argv)
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            rc = build.main()
+    finally:
+        sys.argv = original
+    return rc, buf.getvalue()
+
+
+def _tree_hashes(root: Path) -> dict[str, str]:
+    return {
+        str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+class _Opaque:
+    """Arbitrary object with a stable ``str()`` for strictness row 28."""
+
+    def __str__(self) -> str:  # pragma: no cover - trivial
+        return "OBJ"
+
+    def __repr__(self) -> str:  # pragma: no cover - trivial
+        return "<Opaque>"
+
+
+class _TempDir:
+    """``mkdtemp`` with guaranteed removal."""
+
+    def __init__(self, prefix: str) -> None:
+        self.path = Path(tempfile.mkdtemp(prefix=prefix))
+
+    def __enter__(self) -> Path:
+        return self.path
+
+    def __exit__(self, *exc_info) -> None:
+        shutil.rmtree(self.path, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- section A
+
+
+class TestLoaderAndAliases(unittest.TestCase):
+    """A. loader / alias semantics (7 tests)."""
+
+    def test_missing_token_file_raises_filenotfound(self):
+        with _TempDir("m8_1_missing_") as tmp:
+            with self.assertRaises(FileNotFoundError):
+                build.load_tree([tmp / "does-not-exist.tokens.json"])
+
+    def test_malformed_json_raises_decode_error(self):
+        with _TempDir("m8_1_badjson_") as tmp:
+            bad = tmp / "bad.tokens.json"
+            bad.write_text('{"broken": [1, 2,}', encoding="utf-8")
+            with self.assertRaises(json.JSONDecodeError):
+                build.load_tree([bad])
+
+    def test_alias_target_missing_raises_keyerror(self):
+        with self.assertRaises(KeyError) as ctx:
+            build.resolve_aliases({"a": {"$type": "color", "$value": "{color.nope}"}})
+        self.assertEqual(ctx.exception.args[0], "alias target not found: {color.nope}")
+
+    def test_alias_cycle_two_nodes_raises_keyerror(self):
+        tokens = {
+            "a": {"$type": "color", "$value": "{b}"},
+            "b": {"$type": "color", "$value": "{a}"},
+        }
+        with self.assertRaises(KeyError) as ctx:
+            build.resolve_aliases(tokens)
+        self.assertEqual(ctx.exception.args[0], "alias cycle: a -> b -> a")
+
+    def test_self_alias_raises_keyerror(self):
+        with self.assertRaises(KeyError) as ctx:
+            build.resolve_aliases({"a": {"$type": "color", "$value": "{a}"}})
+        self.assertEqual(ctx.exception.args[0], "alias cycle: a -> a")
+
+    def test_current_lax_shadow_missing_spread_raises_keyerror(self):
+        """M8.3: was KeyError('spread') via the lax adapter; now strict ValueError."""
+        node = {
+            "$type": "shadow",
+            "$value": {
+                "offsetX": {"value": 0, "unit": "px"},
+                "offsetY": {"value": 1, "unit": "px"},
+                "blur": {"value": 3, "unit": "px"},
+                "color": "#142C3614",
+            },
+        }
+        with self.assertRaises(ValueError) as ctx:
+            build.css_value(node)
+        self.assertIn("unserializable token value", str(ctx.exception))
+        self.assertIn("(shape: dict[", str(ctx.exception))
+
+    def test_current_lax_dimension_string_value_coerces(self):
+        """M8.3: was '12px' coercion via the lax adapter; now strict ValueError."""
+        node = {"$type": "dimension", "$value": {"value": "12", "unit": "px"}}
+        with self.assertRaises(ValueError) as ctx:
+            build.css_value(node)
+        self.assertIn("non-numeric dimension value", str(ctx.exception))
+
+
+# ---------------------------------------------------------------- section B
+
+
+class TestResolutionMergeFlatten(unittest.TestCase):
+    """B. resolution / merge / flatten (6 tests)."""
+
+    def test_alias_chain_twenty_hops_inherits_type(self):
+        tokens: dict[str, dict] = {"t20": {"$type": "color", "$value": "#142C36"}}
+        for index in range(19, -1, -1):
+            tokens[f"t{index}"] = {"$value": "{t%d}" % (index + 1)}
+        resolved = build.resolve_aliases(tokens)
+        self.assertEqual(len(resolved), 21)
+        self.assertEqual(resolved["t0"]["$value"], "#142C36")
+        self.assertEqual(resolved["t0"]["$type"], "color")
+        self.assertEqual(resolved["t0"]["$alias"], "t1")
+        self.assertEqual(resolved["t10"]["$value"], "#142C36")
+        self.assertNotIn("$alias", resolved["t20"])
+
+    def test_thousand_tokens_flatten_resolve_serialize_under_two_seconds(self):
+        raw = {
+            "group": {
+                f"t{index:04d}": {"$type": "dimension", "$value": {"value": index, "unit": "px"}}
+                for index in range(1000)
+            }
+        }
+        start = time.perf_counter()
+        flat = build.flatten(raw)
+        resolved = build.resolve_aliases(flat)
+        serialized = {name: css_gen.serialize_css_value(node["$value"], name)
+                      for name, node in resolved.items()}
+        elapsed = time.perf_counter() - start
+        self.assertEqual(len(flat), 1000)
+        self.assertEqual(len(resolved), 1000)
+        self.assertEqual(serialized["group.t0000"], "0px")
+        self.assertEqual(serialized["group.t0999"], "999px")
+        self.assertLess(elapsed, 2.0, f"1000 tokens took {elapsed:.3f}s (limit 2.0s)")
+
+    def test_merge_precedence_component_over_semantic_over_core(self):
+        core = {"x": {"$value": "core"}, "core-only": {"$value": "core"}}
+        semantic = {"x": {"$value": "semantic"}, "semantic-only": {"$value": "semantic"}}
+        component = {"x": {"$value": "component"}, "component-only": {"$value": "component"}}
+        merged = {**core, **semantic, **component}
+        self.assertEqual(merged["x"]["$value"], "component")
+        self.assertEqual({**core, **semantic}["x"]["$value"], "semantic")
+        self.assertEqual(core["x"]["$value"], "core")
+        self.assertEqual(
+            sorted(merged), ["component-only", "core-only", "semantic-only", "x"]
+        )
+
+    def test_flatten_skips_metadata_and_bare_groups(self):
+        raw = {
+            "$schema": "https://design-tokens.github.io/community-group/format/",
+            "group": {"$type": "color"},
+            "real": {"$type": "color", "$value": "#142C36"},
+        }
+        flat = build.flatten(raw)
+        self.assertEqual(list(flat), ["real"])
+        self.assertEqual(flat["real"]["$value"], "#142C36")
+
+    def test_light_only_cell_dark_lookup_defaults_to_empty(self):
+        light = live_cells()["professional.light"]
+        built = {"x.light": light}
+        dark = built.get("x.dark", {})
+        self.assertEqual(dark, {})
+        # emit_docs(light, dark) ignores its dark argument today: a light-only
+        # cell renders, and renders identically to a light/light pair.
+        self.assertEqual(build.emit_docs(light, dark), build.emit_docs(light, light))
+        self.assertIn("<!doctype html>", build.emit_docs(light, dark).lower())
+
+    def test_deep_merge_replaces_lists(self):
+        self.assertEqual(build.deep_merge({"a": [1, 2]}, {"a": [3]}), {"a": [3]})
+        self.assertEqual(build.deep_merge({"a": {"b": 1}}, {"a": {"c": 2}}), {"a": {"b": 1, "c": 2}})
+
+
+# ---------------------------------------------------------------- section C
+
+
+class TestEndToEndBuild(unittest.TestCase):
+    """C. end-to-end build (4 tests)."""
+
+    def test_full_build_reproduces_committed_dist(self):
+        expected = {
+            str(path.relative_to(DIST)): path.read_bytes()
+            for path in sorted(DIST.rglob("*"))
+            if path.is_file()
+        }
+        self.assertEqual(len(expected), EXPECTED_DIST_FILES)
+        self.assertEqual(sum(len(body) for body in expected.values()), EXPECTED_DIST_BYTES)
+
+        with _TempDir("m8_1_build_") as tmp:
+            original = build.DIST
+            build.DIST = tmp
+            self.addCleanup(setattr, build, "DIST", original)
+            rc, out = _run_main(["build.py"])
+            produced = {
+                str(path.relative_to(tmp)): path.read_bytes()
+                for path in sorted(tmp.rglob("*"))
+                if path.is_file()
+            }
+
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(sorted(produced), sorted(expected))
+        self.assertEqual(len(produced), EXPECTED_DIST_FILES)
+        self.assertEqual(sum(len(body) for body in produced.values()), EXPECTED_DIST_BYTES)
+        self.assertEqual([name for name in expected if produced.get(name) != expected[name]], [])
+        self.assertIn(
+            f"wrote {EXPECTED_DIST_FILES} files, {EXPECTED_DIST_REPORTED_CHARS:,} bytes into dist/",
+            out,
+        )
+
+    def test_check_mode_on_real_tree_passes_without_writing(self):
+        before = _tree_hashes(DIST)
+        rc, out = _run_main(["build.py", "--check"])
+        after = _tree_hashes(DIST)
+        self.assertEqual(rc, 0, out[-2000:])
+        self.assertEqual(before, after)
+        self.assertTrue(out.rstrip().endswith("All checks passed."), out[-500:])
+
+    def test_check_mode_fails_on_low_contrast_tamper(self):
+        with _TempDir("m8_1_tamper_") as tmp:
+            ignore = shutil.ignore_patterns("__pycache__")
+            shutil.copytree(BUILD_DIR, tmp / "build", ignore=ignore)
+            shutil.copytree(TOKENS, tmp / "tokens", ignore=ignore)
+            target = tmp / "tokens" / "semantic" / "professional.light.tokens.json"
+            data = json.loads(target.read_text(encoding="utf-8"))
+            data["text"]["primary"]["$value"] = data["surface"]["base"]["$value"]
+            target.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, "build/build.py", "--check"],
+                cwd=str(tmp),
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("light: text.primary on surface.base", proc.stdout)
+        self.assertIn("FAIL", proc.stdout)
+
+    def test_stale_artifact_sweep_removes_unknown_file(self):
+        with _TempDir("m8_1_stale_") as tmp:
+            (tmp / "stale.txt").write_text("left over\n", encoding="utf-8")
+            original = build.DIST
+            build.DIST = tmp
+            self.addCleanup(setattr, build, "DIST", original)
+            rc, out = _run_main(["build.py"])
+            stale_exists = (tmp / "stale.txt").exists()
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(stale_exists)
+        self.assertIn("removed stale stale.txt", out)
+
+
+# ---------------------------------------------------------------- section D
+
+
+class TestFrozenBaseline(unittest.TestCase):
+    """D. frozen baseline (5 tests)."""
+
+    def test_fixture_integrity(self):
+        self.assertTrue(FIXTURE_PATH.is_file(), f"missing fixture: {FIXTURE_PATH}")
+        data = load_fixture()
+
+        self.assertEqual(sorted(data), ["__meta__", "cells"])
+        meta = data["__meta__"]
+        for key in (
+            "generated_from_commit",
+            "generated_by",
+            "generated_at_utc",
+            "serializer",
+            "cells",
+            "declarations_per_cell",
+            "instances",
+            "fingerprint_sha256",
+        ):
+            self.assertIn(key, meta)
+
+        self.assertEqual(meta["instances"], TOTAL_INSTANCES)
+        self.assertEqual(meta["cells"], list(CELLS))
+        self.assertEqual(meta["declarations_per_cell"], TOKENS_PER_CELL)
+        self.assertEqual(meta["serializer"], BASELINE_SERIALIZER)
+
+        cells = data["cells"]
+        self.assertEqual(tuple(cells), CELLS)
+
+        counts = {cell: len(cells[cell]) for cell in CELLS}
+        self.assertEqual(counts, {cell: TOKENS_PER_CELL for cell in CELLS})
+        self.assertEqual(sum(counts.values()), TOTAL_INSTANCES)
+
+        for cell in CELLS:
+            for name, value in cells[cell].items():
+                self.assertIsInstance(value, str, f"{cell} / {name} is not a string")
+                self.assertNotIn("\t", value)
+                self.assertNotIn("\n", value)
+
+        self.assertEqual(fingerprint(cells), meta["fingerprint_sha256"])
+
+    def test_canonical_matches_frozen_baseline(self):
+        fixture = load_fixture()
+        cells = fixture["cells"]
+        actual_cells = live_cells()
+
+        mismatches = []
+        compared = 0
+        for cell in CELLS:
+            names = sorted(cells[cell])
+            self.assertEqual(names, sorted(actual_cells[cell]), f"{cell}: token name set drifted")
+            for name in names:
+                actual = css_gen.serialize_css_value(actual_cells[cell][name]["$value"], name)
+                compared += 1
+                if actual != cells[cell][name]:
+                    mismatches.append(
+                        {"cell": cell, "name": name, "expected": cells[cell][name], "actual": actual}
+                    )
+
+        actual_fingerprint = fingerprint(
+            {
+                cell: {
+                    name: css_gen.serialize_css_value(actual_cells[cell][name]["$value"], name)
+                    for name in sorted(actual_cells[cell])
+                }
+                for cell in CELLS
+            }
+        )
+        fingerprint_state = "ok" if actual_fingerprint == fixture["__meta__"]["fingerprint_sha256"] else "MISMATCH"
+        print(
+            f"\n{compared} instances, {len(mismatches)} diffs, fingerprint {fingerprint_state}",
+            flush=True,
+        )
+
+        if mismatches:
+            scratch = Path(tempfile.mkdtemp(prefix="m8_1_mismatches_"))
+            artifact = scratch / "mismatches.json"
+            artifact.write_text(json.dumps(mismatches, indent=2) + "\n", encoding="utf-8")
+            for row in mismatches[:20]:
+                print(f"  {row['cell']} {row['name']}: expected {row['expected']!r} got {row['actual']!r}")
+            print(f"  mismatches.json: {artifact}")
+
+        self.assertEqual(compared, TOTAL_INSTANCES)
+        self.assertEqual(mismatches, [])
+
+    def test_adapter_matches_frozen_baseline__secondary(self):
+        cells = fixture_cells()
+        actual_cells = live_cells()
+
+        mismatches = []
+        compared = 0
+        for cell in CELLS:
+            for name in sorted(cells[cell]):
+                actual = build.css_value(actual_cells[cell][name])
+                compared += 1
+                if actual != cells[cell][name]:
+                    mismatches.append(
+                        {"cell": cell, "name": name, "expected": cells[cell][name], "actual": actual}
+                    )
+
+        print(f"\n{compared} instances, {len(mismatches)} diffs (adapter, secondary)", flush=True)
+        self.assertEqual(compared, TOTAL_INSTANCES)
+        self.assertEqual(mismatches, [])
+
+    def test_adapter_delegates_to_canonical__not_independent(self):
+        actual_cells = live_cells()
+        divergences = []
+        compared = 0
+        for cell in CELLS:
+            for name in sorted(actual_cells[cell]):
+                node = actual_cells[cell][name]
+                compared += 1
+                if build.css_value(node) != css_gen.serialize_css_value(node["$value"], name):
+                    divergences.append({"cell": cell, "name": name})
+
+        print(f"\n{compared} instances, {len(divergences)} adapter/canonical divergences (sanity only)", flush=True)
+        self.assertEqual(compared, TOTAL_INSTANCES)
+        self.assertEqual(divergences, [])
+
+    def test_strictness_matrix(self):
+        strict_rows = [
+            ("row01_hex", {"$type": "color", "$value": "#142C36"}, "#142C36"),
+            ("row02_plain_32px", {"$type": "dimension", "$value": "32px"}, "32px"),
+            ("row03_keyword_transparent", {"$type": "color", "$value": "transparent"}, "transparent"),
+            ("row04_dimension_12px", {"$type": "dimension", "$value": {"value": 12, "unit": "px"}}, "12px"),
+            ("row05_dimension_negative_em", {"$type": "dimension", "$value": {"value": -0.02, "unit": "em"}}, "-0.02em"),
+            ("row06_duration_120ms", {"$type": "duration", "$value": {"value": 120, "unit": "ms"}}, "120ms"),
+            (
+                "row07_shadow",
+                {
+                    "$type": "shadow",
+                    "$value": {
+                        "offsetX": {"value": 0, "unit": "px"},
+                        "offsetY": {"value": 1, "unit": "px"},
+                        "blur": {"value": 3, "unit": "px"},
+                        "spread": {"value": 0, "unit": "px"},
+                        "color": "#142C3614",
+                    },
+                },
+                "0px 1px 3px 0px #142C3614",
+            ),
+            ("row08_font_family_single", {"$type": "fontFamily", "$value": ["Manrope"]}, "Manrope"),
+            (
+                "row09_font_family_multi",
+                {"$type": "fontFamily", "$value": ["IBM Plex Sans", "sans-serif"]},
+                "'IBM Plex Sans', sans-serif",
+            ),
+            ("row10_number_float", {"$type": "number", "$value": 1.0}, "1.0"),
+            ("row11_number_zero", {"$type": "number", "$value": 0}, "0"),
+        ]
+
+        for label, node, expected in strict_rows:
+            with self.subTest(row=label):
+                self.assertEqual(build.css_value(node), expected)
+                self.assertEqual(css_gen.serialize_css_value(node["$value"], label), expected)
+
+        shadow_full = {
+            "offsetX": {"value": 0, "unit": "px"},
+            "offsetY": {"value": 1, "unit": "px"},
+            "blur": {"value": 3, "unit": "px"},
+            "spread": {"value": 0, "unit": "px"},
+            "color": "#142C3614",
+        }
+        shadow_no_spread = {key: value for key, value in shadow_full.items() if key != "spread"}
+
+        # M8.3: build.css_value() now delegates to the canonical serializer, so the
+        # adapter column is gone — both paths must reject with ValueError.
+        # (label, node, canonical ValueError substring)
+        # Exception-type changes recorded by M8.3: row21 KeyError("unit") -> ValueError,
+        # row22 KeyError("spread") -> ValueError, row26 TypeError -> ValueError.
+        lax_rows = [
+            ("test_current_lax_row12_empty_string", {"$type": "color", "$value": ""}, "empty token value"),
+            ("test_current_lax_row13_semicolon", {"$type": "color", "$value": "a;b"}, "CSS delimiters"),
+            ("test_current_lax_row14_newline", {"$type": "color", "$value": "a\nb"}, "CSS delimiters"),
+            ("test_current_lax_row15_braces", {"$type": "color", "$value": "a{b}"}, "CSS delimiters"),
+            ("test_current_lax_row16_bool", {"$type": "number", "$value": True}, "(shape: bool)"),
+            ("test_current_lax_row17_none", {"$type": "color", "$value": None}, "unserializable token value None"),
+            (
+                "test_current_lax_row18_dimension_string_number",
+                {"$type": "dimension", "$value": {"value": "12", "unit": "px"}},
+                "non-numeric dimension value",
+            ),
+            (
+                "test_current_lax_row19_dimension_bad_unit",
+                {"$type": "dimension", "$value": {"value": 12, "unit": "px;}"}},
+                "invalid dimension unit",
+            ),
+            (
+                "test_current_lax_row20_dimension_empty_unit",
+                {"$type": "dimension", "$value": {"value": 12, "unit": ""}},
+                "invalid dimension unit",
+            ),
+            (
+                "test_current_lax_row21_dimension_missing_unit",
+                {"$type": "dimension", "$value": {"value": 12}},
+                "(shape: dict['value'])",
+            ),
+            (
+                "test_current_lax_row22_shadow_missing_spread",
+                {"$type": "shadow", "$value": shadow_no_spread},
+                "unserializable token value",
+            ),
+            (
+                "test_current_lax_row23_shadow_empty_color",
+                {"$type": "shadow", "$value": {**shadow_full, "color": ""}},
+                "invalid shadow color",
+            ),
+            ("test_current_lax_row24_font_list_empty", {"$type": "fontFamily", "$value": []}, "empty font-family list"),
+            (
+                "test_current_lax_row25_font_entry_apostrophe",
+                {"$type": "fontFamily", "$value": ["O'Brien"]},
+                "invalid font-family entry",
+            ),
+            ("test_current_lax_row26_font_entry_int", {"$type": "fontFamily", "$value": [1]}, "invalid font-family entry"),
+            ("test_current_lax_row27_dict_value", {"$type": "color", "$value": {"a": 1}}, "unserializable token value"),
+            ("test_current_lax_row28_object_value", {"$type": "color", "$value": _Opaque()}, "unserializable token value"),
+        ]
+
+        for label, node, canonical_substring in lax_rows:
+            with self.subTest(row=label):
+                with self.assertRaises(ValueError) as adapter_ctx:
+                    build.css_value(node, label)
+                with self.assertRaises(ValueError) as ctx:
+                    css_gen.serialize_css_value(node["$value"], label)
+                self.assertIn(canonical_substring, str(ctx.exception))
+                # Adapter must be a pure delegation: identical message for identical name.
+                self.assertEqual(str(adapter_ctx.exception), str(ctx.exception))
+
+
+# ---------------------------------------------------------------- baseline emitter
+
+
+def _git_head() -> str:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+    return proc.stdout.strip() or "unknown"
+
+
+def emit_baseline(force: bool = False) -> int:
+    """Regenerate the frozen fixture from the pre-unification adapter.
+
+    The fixture is the *independent* side of the comparison: it is produced by
+    ``build.css_value`` once, committed as bytes, and never recomputed by test 19.
+    Regeneration is an explicit, reviewed act — never part of a test run.
+    """
+    if FIXTURE_PATH.exists() and not force:
+        print(f"refusing to overwrite {FIXTURE_PATH} without --force")
+        return 1
+
+    cells_raw = live_cells()
+    cells: dict[str, dict[str, str]] = {}
+    for cell in CELLS:
+        cells[cell] = {name: build.css_value(cells_raw[cell][name]) for name in sorted(cells_raw[cell])}
+
+    digest = fingerprint(cells)
+    document = {
+        "__meta__": {
+            "generated_from_commit": _git_head(),
+            "generated_by": "python build/test_pipeline.py --emit-baseline",
+            "generated_at_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "serializer": BASELINE_SERIALIZER,
+            "cells": list(CELLS),
+            "declarations_per_cell": TOKENS_PER_CELL,
+            "instances": sum(len(cells[cell]) for cell in CELLS),
+            "fingerprint_sha256": digest,
+        },
+        "cells": cells,
+    }
+
+    FIXTURE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(document, indent=2, ensure_ascii=False, sort_keys=False) + "\n"
+    FIXTURE_PATH.write_text(payload, encoding="utf-8")
+
+    print(f"wrote {FIXTURE_PATH} ({len(payload.encode('utf-8'))} bytes)")
+    print(f"instances: {document['__meta__']['instances']} ({len(CELLS)} cells x {TOKENS_PER_CELL})")
+    print(f"fingerprint_sha256: {digest}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="M8.1 pipeline / serializer regression suite")
+    parser.add_argument("--emit-baseline", action="store_true", help="regenerate the frozen fixture")
+    parser.add_argument("--force", action="store_true", help="with --emit-baseline: overwrite")
+    args, rest = parser.parse_known_args(argv)
+    if args.emit_baseline:
+        return emit_baseline(force=args.force)
+    unittest.main(argv=[sys.argv[0]] + rest)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

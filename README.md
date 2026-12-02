@@ -16,11 +16,15 @@ tokens/
   semantic/    professional.{light,dark} · adventurous.{light,dark}
   component/   button · card · table · slide
 build/
-  build.py     resolver alias + generator (css/tailwind/ts/json/office/docs)
-  deck.py      spec slide 1280x720 -> pptx (rect · text · chart · image)
-  preview.py   spec yang sama -> HTML (chart jadi SVG, foto file yang sama)
-  photos.py    placeholder foto, dua tone (cool / warm)
-  examples.py  laporan contoh
+  build.py     koordinator: resolver alias + orkestrasi emitter (css/tailwind/ts/json/office/docs)
+  token_loader · css_gen · tailwind_gen · ts_gen · json_gen · office_gen · docs_gen
+               muat token -> emitter per format
+  base · shapes · deck · preview · photos · examples · atlas · atlas_v0 · compat · refs · analyst
+               geometri IR, spec slide -> pptx / HTML, foto, laporan, atlas
+  validate_structure · validate_palette_identity · verify_baselines · gen_baselines
+               gate: struktur, identitas palet, baseline beku
+  test_pipeline · test_compositing · test_palette_identity
+               uji pipeline, compositing, identitas palet
 dist/          hasil generate, jangan diedit manual
 examples/      pitch-deck-professional.pptx · pitch-deck-adventurous.pptx · preview-*.html
 ```
