@@ -21,10 +21,11 @@ build/
                muat token -> emitter per format
   base · shapes · deck · preview · photos · examples · atlas · atlas_v0 · compat · refs · analyst
                geometri IR, spec slide -> pptx / HTML, foto, laporan, atlas
-  validate_structure · validate_palette_identity · verify_baselines · gen_baselines
-               gate: struktur, identitas palet, baseline beku
+  validate_structure · validate_palette_identity · verify_baselines · gen_baselines · validate_artifacts
+               gate: struktur, identitas palet, baseline beku, artefak
   test_pipeline · test_compositing · test_palette_identity
-               uji pipeline, compositing, identitas palet
+  test_verify_baselines · test_validate_artifacts
+               uji pipeline, compositing, identitas palet, regresi baseline & validator
 dist/          hasil generate, jangan diedit manual
 examples/      pitch-deck-professional.pptx · pitch-deck-adventurous.pptx · preview-*.html
 ```
