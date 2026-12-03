@@ -315,7 +315,8 @@ def _render_pptx(path: Path, slides, document_appearance: str) -> None:
 # --------------------------------------------------------------------------
 # geometry primitives (M4): poly / chevron / ellipse
 # --------------------------------------------------------------------------
-# Shared by every pptx consumer (deck, analyst, atlas, atlas_v0). Geometry is
+# Shared by every pptx consumer (deck, analyst, atlas). The archived pre-v0.13
+# atlas (docs/archive/atlas_v0.py) is not a build consumer. Geometry is
 # always resolved in slide pixels here, so both pptx and html agree on points;
 # html rendering lives in preview.el_html / analyst.el_html.
 

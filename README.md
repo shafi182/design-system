@@ -15,19 +15,24 @@ tokens/
   core/        color · type · space · misc (+ layout slide)      <- primitif
   semantic/    professional.{light,dark} · adventurous.{light,dark}
   component/   button · card · table · slide
-build/
+build/                         31 modul, tiap nama di bawah muncul tepat sekali
   build.py     koordinator: resolver alias + orkestrasi emitter (css/tailwind/ts/json/office/docs)
   token_loader · css_gen · tailwind_gen · ts_gen · json_gen · office_gen · docs_gen
-               muat token -> emitter per format
-  base · shapes · deck · preview · photos · examples · atlas · atlas_v0 · compat · refs · analyst
-               geometri IR, spec slide -> pptx / HTML, foto, laporan, atlas
-  validate_structure · validate_palette_identity · verify_baselines · gen_baselines · validate_artifacts
-               gate: struktur, identitas palet, baseline beku, artefak
-  test_pipeline · test_compositing · test_palette_identity
-  test_verify_baselines · test_validate_artifacts
-               uji pipeline, compositing, identitas palet, regresi baseline & validator
+               muat token -> emitter per format (7)
+  base · shapes · deck · preview · photos · examples · atlas · compat · refs · analyst
+               geometri IR, spec slide -> pptx / HTML, foto, laporan (10)
+  validate_structure · validate_palette_identity · verify_baselines · gen_baselines
+  validate_artifacts · validate_html_portability · validate_footer_palette
+               gate: struktur, identitas palet, baseline beku, artefak,
+               portabilitas HTML, footer palet (7)
+  test_pipeline · test_compositing · test_palette_identity · test_verify_baselines
+  test_validate_artifacts · test_docs_gen
+               uji pipeline, compositing, identitas palet, regresi baseline,
+               validator artefak, generator dokumentasi (6)
 dist/          hasil generate, jangan diedit manual
 examples/      pitch-deck-professional.pptx · pitch-deck-adventurous.pptx · preview-*.html
+docs/archive/  atlas_v0.py — arsip byte-per-byte deck pra-v0.13; bukan modul aktif,
+               tidak diimpor, tidak dijalankan gate/CI
 ```
 
 ## Pakai
