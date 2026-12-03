@@ -30,22 +30,20 @@ EXAMPLES = REPO / "examples"
 OFFICE_DIR = DIST / "office"
 TS_FILES = [
     DIST / "ts" / "tokens.ts",
-    DIST / "ts" / "tokens-consulting.ts",
     DIST / "ts" / "tokens-adventurous.ts",
 ]
 OFFICE_FILES = [
     OFFICE_DIR / "theme-scheme.xml",
-    OFFICE_DIR / "theme-scheme-consulting.xml",
     OFFICE_DIR / "theme-scheme-adventurous.xml",
 ]
-#: Office artifact file name -> the document type whose light cell generates it.
-#: ``theme-scheme.xml`` is the professional theme; it must be validated against
-#: the professional cell, not against whichever document type happens to be
-#: listed first (P3 D-1: professional and consulting share every Office slot, so
-#: a wrong mapping still passed and hid the mistake).
+#: Office artifact file name -> the palette whose light cell generates it.
+#: Artifact ownership follows content dependency (A-consistent): an Office theme
+#: is built from palette *values*, so only the two palettes own one. Document
+#: types own CSS and docs only, which is why no consulting theme exists. The map
+#: stays explicit and fail-closed: an unmapped file is an error, never a guess
+#: (P3 D-1 showed a wrong mapping still passed while the cells were identical).
 OFFICE_DOC_TYPES = {
     "theme-scheme.xml": "professional",
-    "theme-scheme-consulting.xml": "consulting",
     "theme-scheme-adventurous.xml": "adventurous",
 }
 PPTX_FILES = [
@@ -289,8 +287,7 @@ def _office_expected(tokens=None):
         raise _TokenDataError("resolved token data invalid: root must be an object")
     out = {}
     for palette, key in (("professional", "professional.light"),
-                         ("adventurous", "adventurous.light"),
-                         ("consulting", "consulting.light")):
+                         ("adventurous", "adventurous.light")):
         if key not in tokens:
             raise _TokenDataError(f"resolved token cell missing: {key}")
         cell = tokens[key]
@@ -411,7 +408,7 @@ def run_office():
         status = _validate_office_bytes(path.name, raw, exp)
         if status != 0:
             return status
-    print("Office XML validation: PASS (3 files)")
+    print(f"Office XML validation: PASS ({len(OFFICE_FILES)} files)")
     return 0
 
 
@@ -675,14 +672,15 @@ def _synthetic_office(expected):
 
 
 def _self_test_office():
-    # The mapping is the contract that keeps the professional theme from being
-    # validated as another document type (P3 D-1). Drift here must fail loudly.
-    assert set(OFFICE_DOC_TYPES) == {"theme-scheme.xml", "theme-scheme-consulting.xml",
-                                     "theme-scheme-adventurous.xml"}, \
+    # The mapping is the contract that keeps each Office theme validated against
+    # the palette whose values generated it. Drift here must fail loudly.
+    assert set(OFFICE_DOC_TYPES) == {"theme-scheme.xml", "theme-scheme-adventurous.xml"}, \
         f"OFFICE_DOC_TYPES drift: {sorted(OFFICE_DOC_TYPES)}"
+    assert "theme-scheme-consulting.xml" not in OFFICE_DOC_TYPES, \
+        "consulting is a document type; it must not own a palette-scoped theme"
     assert OFFICE_DOC_TYPES["theme-scheme.xml"] == "professional", \
-        "default Office theme must map to the professional document type"
-    expected = _office_expected()["consulting"]
+        "default Office theme must map to the professional palette"
+    expected = _office_expected()["professional"]
     good = _synthetic_office(expected)
     assert _validate_office_bytes("synthetic.xml", good, expected) == 0
 
@@ -871,7 +869,6 @@ def _self_test_error_paths():
             office_dir.mkdir()
             office_files = [
                 office_dir / "theme-scheme.xml",
-                office_dir / "theme-scheme-consulting.xml",
                 office_dir / "theme-scheme-adventurous.xml",
             ]
             for path in office_files:
@@ -899,7 +896,7 @@ def _self_test_error_paths():
 
             payload = {
                 key: {token: "#24545A" for token in OFFICE_TOKENS.values()}
-                for key in ("professional.light", "consulting.light", "adventurous.light")
+                for key in ("professional.light", "adventurous.light")
             }
             set_token("missing")
             token_path.write_text(json.dumps(payload), encoding="utf-8")
@@ -986,7 +983,7 @@ def _self_test_error_paths():
             valid_payload = {
                 key: {token: "#" + semantic[slot]
                       for slot, token in OFFICE_TOKENS.items()}
-                for key in ("professional.light", "consulting.light", "adventurous.light")
+                for key in ("professional.light", "adventurous.light")
             }
 
             def write_tokens(data):
@@ -1006,27 +1003,24 @@ def _self_test_error_paths():
             globals()["OFFICE_FILES"] = office_files
             globals()["PPTX_FILES"] = []
 
-            def drop_consulting_cell(data):
-                data["consulting.light"].pop("text.primary")
-
-            def drop_consulting_block(data):
-                data.pop("consulting.light")
-
-            def wrong_type(data):
-                data["consulting.light"]["brand.primary"] = 123
-
-            def invalid_hex(data):
-                data["consulting.light"]["brand.primary"] = "not-hex"
-
-            def drop_adventurous_cell(data):
+            def drop_palette_cell(data):
                 data["adventurous.light"].pop("text.primary")
 
+            def drop_palette_block(data):
+                data.pop("adventurous.light")
+
+            def wrong_type(data):
+                data["adventurous.light"]["brand.primary"] = 123
+
+            def invalid_hex(data):
+                data["adventurous.light"]["brand.primary"] = "not-hex"
+
             assert_token_contract(
-                "office missing consulting cell", drop_consulting_cell,
-                run_office, "resolved token missing: consulting.light:text.primary")
+                "office missing palette cell", drop_palette_cell,
+                run_office, "resolved token missing: adventurous.light:text.primary")
             assert_token_contract(
-                "office missing consulting block", drop_consulting_block,
-                run_office, "resolved token cell missing: consulting.light")
+                "office missing palette block", drop_palette_block,
+                run_office, "resolved token cell missing: adventurous.light")
             assert_token_contract(
                 "office wrong token type", wrong_type,
                 run_office, "expected string")
@@ -1034,11 +1028,8 @@ def _self_test_error_paths():
                 "office invalid token value", invalid_hex,
                 run_office, "expected 6-digit hex")
             assert_token_contract(
-                "office missing adventurous cell", drop_adventurous_cell,
-                run_office, "resolved token missing: adventurous.light:text.primary")
-            assert_token_contract(
-                "pptx missing consulting cell", drop_consulting_cell,
-                run_pptx, "resolved token missing: consulting.light:text.primary")
+                "pptx missing palette cell", drop_palette_cell,
+                run_pptx, "resolved token missing: adventurous.light:text.primary")
             assert_token_contract(
                 "pptx wrong token type", wrong_type,
                 run_pptx, "expected string")

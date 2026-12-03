@@ -20,6 +20,7 @@ TOKENS = ROOT / "tokens"
 DIST = ROOT / "dist"
 
 try:  # script mode: build/ is on sys.path
+    from compat import SUPPORTED_PALETTES  # 2 renderer palettes; document types are not palettes
     from token_loader import (ALIAS, deep_merge, flatten, is_token,  # noqa: F401
                               load_tree, resolve_aliases)
     from css_gen import (emit_css, kebab, serialize_css_value,  # noqa: F401
@@ -30,9 +31,10 @@ try:  # script mode: build/ is on sys.path
     from tailwind_gen import emit_tailwind
     from ts_gen import emit_ts
 except ModuleNotFoundError as exc:  # repo-root mode: build is a namespace pkg
-    if exc.name not in {"token_loader", "css_gen", "docs_gen", "json_gen",
-                        "office_gen", "tailwind_gen", "ts_gen"}:
+    if exc.name not in {"compat", "token_loader", "css_gen", "docs_gen",
+                        "json_gen", "office_gen", "tailwind_gen", "ts_gen"}:
         raise
+    from build.compat import SUPPORTED_PALETTES  # same two palettes; no import side effects
     from build.token_loader import (ALIAS, deep_merge, flatten,  # noqa: F401
                                     is_token, load_tree, resolve_aliases)
     from build.css_gen import (emit_css, kebab, serialize_css_value,  # noqa: F401
@@ -331,8 +333,7 @@ def main() -> int:
     jobs: list[tuple[Path, str]] = []
     for palette in palettes:
         light_k, dark_k = f"{palette}.light", f"{palette}.dark"
-        if light_k not in built:
-            continue
+        if light_k not in built: continue
         suffix = "" if palette == default else f"-{palette}"
         root_sel = ":root" if palette == default else f'[data-palette="{palette}"]'
         blocks = [emit_css(built[light_k], root_sel, f"/* Signal — {palette} (generated) */\n")]
@@ -349,13 +350,12 @@ def main() -> int:
         label = {"professional": "navy / teal / sage / olive / ivory",
                  "adventurous": "cream / sand / orange / charcoal",
                  "consulting": "navy / teal / sage / olive / ivory · consulting document"}[palette]
-        jobs += [
-            (DIST / f"tailwind/preset{suffix}.js", emit_tailwind(built[light_k])),
-            (DIST / f"ts/tokens{suffix}.ts", emit_ts(built[light_k])),
-            (DIST / f"office/theme-scheme{suffix}.xml", emit_office_theme(built[light_k])),
-            (DIST / "docs" / f"index{suffix}.html",
-             emit_docs(built[light_k], built.get(dark_k, {}), label)),
-        ]
+        jobs += [(DIST / "docs" / f"index{suffix}.html",
+                  emit_docs(built[light_k], built.get(dark_k, {}), label))]
+        if palette in SUPPORTED_PALETTES:  # names / palette values: palette-owned
+            jobs += [(DIST / f"tailwind/preset{suffix}.js", emit_tailwind(built[light_k])),
+                     (DIST / f"ts/tokens{suffix}.ts", emit_ts(built[light_k])),
+                     (DIST / f"office/theme-scheme{suffix}.xml", emit_office_theme(built[light_k]))]
     jobs.append((DIST / "json/tokens.resolved.json", emit_json(built)))
     for path, text in jobs:
         path.parent.mkdir(parents=True, exist_ok=True)

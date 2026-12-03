@@ -25,7 +25,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 VALIDATOR = REPO / "build" / "validate_artifacts.py"
 TOKENS = Path("dist") / "json" / "tokens.resolved.json"
-INVALID_CELL = "consulting.light"
+INVALID_CELL = "professional.light"
 INVALID_TOKEN = "text.primary"
 INVALID_SLOT = "dk1"
 OFFICE_SLOT_TOKEN = "brand.primary"
@@ -262,11 +262,12 @@ class ColorTraversalSemantics(unittest.TestCase):
 
 
 class OfficeDocTypeMapping(unittest.TestCase):
-    """D-1 Option A: each Office theme is validated against its own document type.
+    """A-consistent: each Office theme is validated against its own palette cell.
 
     Before P3, ``run_office`` mapped ``theme-scheme.xml`` to the ``consulting``
-    cell, so the professional theme was validated against the wrong document
-    type and passed only because the two cells share every Office slot.
+    cell, so the professional theme was validated against the wrong cell and
+    passed only because the two cells share every Office slot. Since
+    A-consistent, consulting no longer owns an Office theme at all.
     """
 
     @classmethod
@@ -279,8 +280,14 @@ class OfficeDocTypeMapping(unittest.TestCase):
             {path.name for path in self.mod.OFFICE_FILES},
         )
         self.assertEqual(self.mod.OFFICE_DOC_TYPES["theme-scheme.xml"], "professional")
-        self.assertEqual(self.mod.OFFICE_DOC_TYPES["theme-scheme-consulting.xml"], "consulting")
         self.assertEqual(self.mod.OFFICE_DOC_TYPES["theme-scheme-adventurous.xml"], "adventurous")
+
+    def test_consulting_owns_no_palette_scoped_artifact(self):
+        self.assertNotIn("theme-scheme-consulting.xml", self.mod.OFFICE_DOC_TYPES)
+        self.assertEqual(len(self.mod.OFFICE_FILES), 2)
+        self.assertEqual(len(self.mod.TS_FILES), 2)
+        self.assertEqual(set(self.mod._office_expected()),
+                         set(self.mod.OFFICE_DOC_TYPES.values()))
 
     def test_professional_theme_is_not_validated_as_consulting(self):
         expected = self.mod._office_expected()
@@ -296,7 +303,6 @@ class OfficeDocTypeMapping(unittest.TestCase):
             setattr(self.mod, "_office_expected", lambda: {
                 "professional": professional,
                 "adventurous": expected["adventurous"],
-                "consulting": expected["consulting"],
             })
             try:
                 status = self.mod.run_office()
