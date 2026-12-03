@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""M8.1 — pipeline / serializer regression suite (22 tests).
+"""M8.1 — pipeline / serializer regression suite (23 tests).
 
-Sections (plan §8.1), 7 + 6 + 4 + 5 = 22:
+Sections (plan §8.1), 7 + 6 + 5 + 5 = 23:
 
 A. loader / alias semantics (7)
    1  test_missing_token_file_raises_filenotfound
@@ -20,31 +20,34 @@ B. resolution / merge / flatten (6)
    12 test_light_only_cell_dark_lookup_defaults_to_empty
    13 test_deep_merge_replaces_lists
 
-C. end-to-end build (4)
+C. end-to-end build (5)
    14 test_full_build_reproduces_committed_dist
    15 test_check_mode_on_real_tree_passes_without_writing
    16 test_check_mode_fails_on_low_contrast_tamper
    17 test_stale_artifact_sweep_removes_unknown_file
+   18 test_main_entry_point_is_hermetic_under_redirected_paths   <- MINOR-03
 
 D. frozen baseline (5)
-   18 test_fixture_integrity
-   19 test_canonical_matches_frozen_baseline                  <- primary independent evidence
-   20 test_adapter_matches_frozen_baseline__secondary         <- secondary adapter assertion
-   21 test_adapter_delegates_to_canonical__not_independent    <- sanity check, NOT evidence
-   22 test_strictness_matrix                                  <- rows 1-28 of plan §6.5
+   19 test_fixture_integrity
+   20 test_canonical_matches_frozen_baseline                  <- primary independent evidence
+   21 test_adapter_matches_frozen_baseline__secondary         <- secondary adapter assertion
+   22 test_adapter_delegates_to_canonical__not_independent    <- sanity check, NOT evidence
+   23 test_strictness_matrix                                  <- rows 1-28 of plan §6.5
 
 Baseline independence (plan §6.3). ``fixtures/serialized_tokens_v1.json`` is
 generated once from ``build.css_value`` — the *adapter* — at the pre-unification
-commit, and committed. Test 19 never calls the adapter: it compares
+commit, and committed. Test 20 never calls the adapter: it compares
 ``css_gen.serialize_css_value`` (the canonical serializer) against those frozen
-bytes. Test 20 compares the adapter against the same bytes, so a divergence in
-either implementation fails. Test 21 only asserts the adapter's current
+bytes. Test 21 compares the adapter against the same bytes, so a divergence in
+either implementation fails. Test 22 only asserts the adapter's current
 delegation-by-equality and proves nothing about the baseline.
 
 Rows 12-28 of the strictness matrix are today's lax ``css_value`` behaviour and
 are tagged ``test_current_lax_*`` at the subTest level so M8.3 can flip exactly
 those expectations inside this one test body (plan §6.6; the 22-test budget in
-§8.1 fixes the method count, so the tag lives on the subTest label).
+§8.1 fixes the method count, so the tag lives on the subTest label). Test 18 is
+outside that M8.1 budget — it was added under MINOR-03 and changes no other
+method's numbering rationale beyond the shift above.
 
 Run:
     python build/test_pipeline.py -v
@@ -84,6 +87,11 @@ EXPECTED_DIST_BYTES = 163_808  # A-consistent: consulting owns no palette-scoped
 # build.py:main reports ``sum(len(p.read_bytes()))`` — a true byte count, equal
 # to the on-disk total asserted above. (Before F-13 it summed ``read_text()``
 # lengths, i.e. characters, and printed 180,713.)
+# Same anchor as ``test_palette_identity.EXPECTED_DIST_AGGREGATE`` (F-3 §6.2 G2):
+# sha256 over ``<sha256>  dist/<relpath>\n`` lines in sorted order. Duplicated
+# deliberately — a test that derives the expectation from the tree it just built
+# cannot detect a wrong build.
+EXPECTED_DIST_AGGREGATE = "7d8ba3e66e0caee41bbd14b369bbbbcf101e8073c4cd6ef146c03a1de90e11ff"
 CELLS = (
     "adventurous.dark",
     "adventurous.light",
@@ -400,6 +408,52 @@ class TestEndToEndBuild(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertFalse(stale_exists)
         self.assertIn("removed stale stale.txt", out)
+
+    def test_main_entry_point_is_hermetic_under_redirected_paths(self):
+        """MINOR-03 — production composition is reachable and hermetic.
+
+        ``build.main`` composes every cell inline at ``build.py:316``
+        (``resolve_aliases({**core, **sem, **comp_raw})``). Test 14 compares the
+        produced bytes with the committed tree but still reads ``tokens/`` from the
+        repository; this test redirects *both* ``build.TOKENS`` and ``build.DIST``
+        into a temporary tree, so the entry point is shown to depend on nothing
+        outside the paths it is handed. The aggregate is pinned against the same
+        anchor ``test_palette_identity`` uses, so a build that drops, renames or
+        silently rewrites an artifact fails here even if ``dist/`` were
+        regenerated in the same commit.
+        """
+        repo_before = _tree_hashes(DIST)
+        with _TempDir("min03_entry_") as tmp:
+            ignore = shutil.ignore_patterns("__pycache__")
+            shutil.copytree(TOKENS, tmp / "tokens", ignore=ignore)
+            original_tokens, original_dist = build.TOKENS, build.DIST
+            try:
+                build.TOKENS = tmp / "tokens"
+                build.DIST = tmp / "dist"
+                rc, out = _run_main(["build.py"])  # restores sys.argv itself
+            finally:  # restore the module globals even if main() raises
+                build.TOKENS, build.DIST = original_tokens, original_dist
+            produced = {
+                path.relative_to(tmp).as_posix(): path.read_bytes()
+                for path in sorted((tmp / "dist").rglob("*"))
+                if path.is_file()
+            }
+
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(len(produced), EXPECTED_DIST_FILES)
+        self.assertEqual(sum(len(body) for body in produced.values()), EXPECTED_DIST_BYTES)
+        aggregate = hashlib.sha256(
+            "".join(
+                f"{hashlib.sha256(produced[name]).hexdigest()}  {name}\n"
+                for name in sorted(produced)
+            ).encode("utf-8")
+        ).hexdigest()
+        self.assertEqual(aggregate, EXPECTED_DIST_AGGREGATE)
+        self.assertIn(
+            f"wrote {EXPECTED_DIST_FILES} files, {EXPECTED_DIST_BYTES:,} bytes into dist/",
+            out,
+        )
+        self.assertEqual(_tree_hashes(DIST), repo_before, "real dist/ must stay untouched")
 
 
 # ---------------------------------------------------------------- section D
