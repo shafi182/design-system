@@ -223,6 +223,8 @@ jobs:
             exit 1
           fi
           test -d build/fixtures/mi1 && test -d build/fixtures/f3
+      - name: Generated HTML portability guard (relative photo refs, MR-32)
+        run: python build/validate_html_portability.py
       - name: Build checks (token schema, aliases, WCAG contrast)
         run: python build/build.py --check
       - name: Structure validation (resolved tokens + CSS output)

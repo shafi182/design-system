@@ -39,6 +39,10 @@ import preview as PV  # noqa: E402  (svg chart for the HTML twin)
 
 D.load_palette(PALETTE)
 
+# Photo refs in the emitted HTML are relative to the artifact's own directory
+# (examples/), so the HTML stays portable across checkout roots (MR-32).
+PHOTO_REF_BASE = "photos/"
+
 PX, W, H = 9525, 1280, 720
 M = 32
 GUT = 14
@@ -786,7 +790,7 @@ def el_html(el, theme):
                 f'border-radius:{rad}px;"></div>')
     if el["kind"] == "image":
         rad = el.get("radius") or 0
-        return (f'<img src="file://{D.PHOTOS / D.photo_src(el["src"])}" style="{base}'
+        return (f'<img src="{PHOTO_REF_BASE}{D.photo_src(el["src"])}" style="{base}'
                 f'object-fit:cover;border-radius:{rad}px;display:block;">')
     if el["kind"] in PV.GEOM_KINDS:
         return PV.svg_geometry(el, theme)

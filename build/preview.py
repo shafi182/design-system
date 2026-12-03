@@ -28,7 +28,9 @@ from deck import SLIDES  # noqa: E402
 # Geometry kinds introduced in M4; resolved by base.add_geometry / svg_geometry.
 GEOM_KINDS = base.NEW_KINDS
 
-PHOTOS = ROOT / "examples" / "photos"
+# Photo refs in the emitted HTML are relative to the artifact's own directory
+# (examples/), so the HTML stays portable across checkout roots (MR-32).
+PHOTO_REF_BASE = "photos/"
 
 
 def color(theme: str, name: str) -> str:
@@ -162,7 +164,7 @@ def el_html(el, theme) -> str:
                 f'border-radius:{rad}px;"></div>')
     if el["kind"] == "image":
         rad = el.get("radius") or 0
-        return (f'<img src="file://{PHOTOS / photo_src(el["src"])}" style="{base}object-fit:cover;'
+        return (f'<img src="{PHOTO_REF_BASE}{photo_src(el["src"])}" style="{base}object-fit:cover;'
                 f'border-radius:{rad}px;display:block;">')
     if el["kind"] in GEOM_KINDS:
         return svg_geometry(el, theme)
