@@ -38,6 +38,16 @@ OFFICE_FILES = [
     OFFICE_DIR / "theme-scheme-consulting.xml",
     OFFICE_DIR / "theme-scheme-adventurous.xml",
 ]
+#: Office artifact file name -> the document type whose light cell generates it.
+#: ``theme-scheme.xml`` is the professional theme; it must be validated against
+#: the professional cell, not against whichever document type happens to be
+#: listed first (P3 D-1: professional and consulting share every Office slot, so
+#: a wrong mapping still passed and hid the mistake).
+OFFICE_DOC_TYPES = {
+    "theme-scheme.xml": "professional",
+    "theme-scheme-consulting.xml": "consulting",
+    "theme-scheme-adventurous.xml": "adventurous",
+}
 PPTX_FILES = [
     "analyst-professional.pptx", "analyst-adventurous.pptx",
     "atlas-professional.pptx", "atlas-adventurous.pptx",
@@ -278,8 +288,9 @@ def _office_expected(tokens=None):
     if not isinstance(tokens, dict):
         raise _TokenDataError("resolved token data invalid: root must be an object")
     out = {}
-    for palette, key in (("consulting", "consulting.light"),
-                         ("adventurous", "adventurous.light")):
+    for palette, key in (("professional", "professional.light"),
+                         ("adventurous", "adventurous.light"),
+                         ("consulting", "consulting.light")):
         if key not in tokens:
             raise _TokenDataError(f"resolved token cell missing: {key}")
         cell = tokens[key]
@@ -387,7 +398,11 @@ def run_office():
         _diag(f"Office XML validation error: {exc}")
         return 2
     for path in OFFICE_FILES:
-        exp = expected["adventurous" if "adventurous" in path.name else "consulting"]
+        doc_type = OFFICE_DOC_TYPES.get(path.name)
+        if doc_type is None:
+            _diag(f"{path.name}: no document-type mapping in OFFICE_DOC_TYPES")
+            return 2
+        exp = expected[doc_type]
         try:
             raw = path.read_bytes()
         except OSError as exc:
@@ -660,6 +675,13 @@ def _synthetic_office(expected):
 
 
 def _self_test_office():
+    # The mapping is the contract that keeps the professional theme from being
+    # validated as another document type (P3 D-1). Drift here must fail loudly.
+    assert set(OFFICE_DOC_TYPES) == {"theme-scheme.xml", "theme-scheme-consulting.xml",
+                                     "theme-scheme-adventurous.xml"}, \
+        f"OFFICE_DOC_TYPES drift: {sorted(OFFICE_DOC_TYPES)}"
+    assert OFFICE_DOC_TYPES["theme-scheme.xml"] == "professional", \
+        "default Office theme must map to the professional document type"
     expected = _office_expected()["consulting"]
     good = _synthetic_office(expected)
     assert _validate_office_bytes("synthetic.xml", good, expected) == 0
@@ -877,7 +899,7 @@ def _self_test_error_paths():
 
             payload = {
                 key: {token: "#24545A" for token in OFFICE_TOKENS.values()}
-                for key in ("consulting.light", "adventurous.light")
+                for key in ("professional.light", "consulting.light", "adventurous.light")
             }
             set_token("missing")
             token_path.write_text(json.dumps(payload), encoding="utf-8")
@@ -964,7 +986,7 @@ def _self_test_error_paths():
             valid_payload = {
                 key: {token: "#" + semantic[slot]
                       for slot, token in OFFICE_TOKENS.items()}
-                for key in ("consulting.light", "adventurous.light")
+                for key in ("professional.light", "consulting.light", "adventurous.light")
             }
 
             def write_tokens(data):
@@ -1021,14 +1043,18 @@ def _self_test_error_paths():
                 "pptx wrong token type", wrong_type,
                 run_pptx, "expected string")
 
+            # D-1 Option A (P3): the professional Office theme is now validated
+            # against the professional cell, so its absence is a hard token-data
+            # error instead of a silently irrelevant one. This control used to
+            # assert the opposite, which is what let the mislabelling survive.
             data = json.loads(json.dumps(valid_payload))
             data.pop("professional.light", None)
             write_tokens(data)
             status, out, err = capture(run_office)
-            assert status == 1, \
-                f"office professional absence: got {status}, want semantic 1"
-            assert "professional.light" not in err, \
-                "office professional absence: unexpectedly required"
+            assert status == 2, \
+                f"office professional absence: got {status}, want token-data 2"
+            assert "professional.light" in err, \
+                "office professional absence: not reported as required"
 
             # F3: production gate paths with a broken stderr.
             def capture_broken_stderr(fn):

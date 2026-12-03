@@ -346,8 +346,9 @@ def main() -> int:
             blocks.append(emit_css(built[dark_k], sel, f"/* Signal — {palette} dark (generated) */\n"))
         name = "tokens.css" if palette == default else f"tokens-{palette}.css"
         jobs.append((DIST / "css" / name, "\n".join(blocks)))
-        label = ("navy / teal / sage / olive / ivory" if palette == "professional"
-                 else "cream / sand / orange / charcoal")
+        label = {"professional": "navy / teal / sage / olive / ivory",
+                 "adventurous": "cream / sand / orange / charcoal",
+                 "consulting": "navy / teal / sage / olive / ivory · consulting document"}[palette]
         jobs += [
             (DIST / f"tailwind/preset{suffix}.js", emit_tailwind(built[light_k])),
             (DIST / f"ts/tokens{suffix}.ts", emit_ts(built[light_k])),
@@ -355,7 +356,6 @@ def main() -> int:
             (DIST / "docs" / f"index{suffix}.html",
              emit_docs(built[light_k], built.get(dark_k, {}), label)),
         ]
-
     jobs.append((DIST / "json/tokens.resolved.json", emit_json(built)))
     for path, text in jobs:
         path.parent.mkdir(parents=True, exist_ok=True)

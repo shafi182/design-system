@@ -249,7 +249,7 @@ jobs:
         run: python build/validate_palette_identity.py
       - name: Palette identity self-test controls (3 positive, 5 negative)
         run: python build/validate_palette_identity.py --self-test
-      - name: Palette identity test suite (53 cases)
+      - name: Palette identity test suite (57 cases)
         run: python build/test_palette_identity.py
       - name: Pipeline and characterization tests
         run: python build/test_pipeline.py
@@ -263,5 +263,5 @@ jobs:
         run: python build/validate_artifacts.py --office
       - name: PPTX shape-model validation
         run: python build/validate_artifacts.py --pptx
-      - name: Validator regression suite (15 cases)
+      - name: Validator regression suite (17 cases)
         run: python build/test_validate_artifacts.py
