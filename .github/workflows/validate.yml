@@ -249,7 +249,7 @@ jobs:
         run: python build/validate_palette_identity.py
       - name: Palette identity self-test controls (3 positive, 5 negative)
         run: python build/validate_palette_identity.py --self-test
-      - name: Palette identity test suite (57 cases)
+      - name: Palette identity test suite (58 cases)
         run: python build/test_palette_identity.py
       - name: Pipeline and characterization tests
         run: python build/test_pipeline.py
