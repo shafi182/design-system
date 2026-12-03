@@ -261,7 +261,10 @@ def run_ts(runner=None, ci=None):
         _diag(f"TypeScript output could not be written: {_exc_text(exc)}")
         return 2
     status = _classify_ts_safe(returncode, stdout, stderr)
-    if status == 1:
+    if status == 0:
+        names = ", ".join(str(path.relative_to(REPO)) for path in TS_FILES)
+        print(f"TypeScript validation: PASS ({len(TS_FILES)} files): {names}")
+    elif status == 1:
         _diag("TypeScript validation FAILED (classified defect).")
     elif status == 2:
         _diag("TypeScript validation ERROR (invocation/configuration/internal).")

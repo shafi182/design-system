@@ -369,7 +369,7 @@ def main() -> int:
             stale.unlink()
             print(f"removed stale {stale.relative_to(DIST)}")
 
-    count = sum(len(p.read_text(encoding="utf-8")) for p in DIST.rglob("*") if p.is_file())
+    count = sum(len(p.read_bytes()) for p in DIST.rglob("*") if p.is_file())
     print(f"\nwrote {len(list(DIST.rglob('*.*')))} files, {count:,} bytes into dist/")
     if problems:
         print("WARNING: contrast failures: " + "; ".join(problems))
