@@ -77,6 +77,67 @@ perubahan nilai warna, dan tidak ada perubahan geometri atau tipografi.
   cek metadata, isolasi CSS, kontrak resolver, dan isolasi state.
 - Versi paket tidak dinaikkan pada entri ini.
 
+### P7 — artefak atlas disamakan dengan renderer saat ini
+
+Dua artefak atlas yang di-pin (`examples/preview-atlas-professional.html`,
+`examples/preview-atlas-adventurous.html`) ternyata **stale** terhadap renderer:
+byte yang tersimpan dibuat oleh renderer lama yang tidak mengeluarkan atribut
+`data-palette`/`data-theme` maupun blok CSS scoped 389 baris. Selisih lokal vs
+commit sebelumnya diklasifikasikan sebagai "environment difference"; P7
+menunjukkan klasifikasi itu salah — selisihnya struktural, bukan format string.
+
+- Kedua artefak diregenerasi dari `git archive` bersih: `5e429982…` (249.648 B)
+  → `89e4b65a…` (282.185 B), dan `8141d51c…` (249.627 B) → `07fa207c…`
+  (282.161 B). Delta +32.537 B dan +32.534 B, +389 baris masing-masing.
+- Dua pin golden di `build/test_palette_identity.py` diperbarui ke nilai segar.
+- Tes baru `test_T18_committed_atlas_html_matches_current_renderer` merender
+  kedua palet dan membandingkan byte dengan artefak ter-commit, sehingga drift
+  kelas ini gagal di tes, bukan bertahan sebagai konstanta stale.
+- `dist/` tidak berubah (16 berkas / 180.801 B saat itu). PR #12, merge
+  `543eacc417f4bc1e83c93bfd27be414fe53eebe8`.
+- Penjelasan yang dikoreksi dicatat di
+  [`docs/errata/atlas-renderer-drift.md`](docs/errata/atlas-renderer-drift.md).
+
+### A-consistent — kepemilikan artefak mengikuti dependensi konten
+
+Keputusan owner: kepemilikan artefak ditentukan oleh **dependensi konten**, bukan
+oleh sel token yang memanggil emitter. `consulting` tetap document type (D-1),
+bukan palet ketiga; identitas palet tetap dua.
+
+- `build/build.py` membungkus job Tailwind, TypeScript, dan Office dengan
+  `if palette in SUPPORTED_PALETTES:` (impor `from compat import
+  SUPPORTED_PALETTES`). CSS dan docs tetap dihasilkan untuk ketiga document
+  type, jadi `dist/css/tokens-consulting.css` dan
+  `dist/docs/index-consulting.html` tetap ada, byte-identik.
+- `build/validate_artifacts.py`: `TS_FILES` 3 → 2, `OFFICE_FILES` 3 → 2,
+  `OFFICE_DOC_TYPES` 3 → 2, `_office_expected()` hanya dua sel palet; pesan
+  PASS menghitung dari daftar sebenarnya. Fail-closed untuk berkas tak terpetakan
+  dipertahankan, dan self-test menegaskan `theme-scheme-consulting.xml` tidak
+  boleh muncul lagi.
+- Artefak yang berhenti dihasilkan (stale sweep menghapusnya):
+  `dist/office/theme-scheme-consulting.xml`, `dist/ts/tokens-consulting.ts`,
+  `dist/tailwind/preset-consulting.js` — ketiganya duplikat byte dari artefak
+  professional, jadi tidak ada nilai yang hilang.
+- `dist/`: 16 berkas / 180.801 B → **13 berkas / 163.808 B**, aggregate
+  `7d8ba3e6…`. Tidak ada perubahan tak terkait pada artefak tersisa.
+- `build/build.py` tetap **380 baris / 10 fungsi** (batas tidak dinaikkan).
+- Kicker `· consulting document` dan nilai `overlay.scrim` consulting yang
+  berbeda per appearance tidak berubah; `validate_palette("consulting")` tetap
+  melempar `ValueError`.
+
+### MR-40 — klaim "alias resolution O(n²)" tidak tereproduksi
+
+`token_loader.resolve_aliases()` sudah memoize: `resolved[name]` di-short-circuit
+di setiap level rekursi (`build/token_loader.py:58–60`), kode yang sama sudah ada
+sebelum M8. Biaya terukur **linear**, bukan kuadratik: 0,96 → 0,98 µs/token pada
+rentang ukuran 32× (200 → 6.400 token sintetis), dan korpus nyata 191 token /
+56 alias node selesai dalam **0,12 ms**.
+
+Basis audit M7.3 ("no memoization of alias chains") salah terhadap kode yang
+dikutipnya sendiri. Status: **CLOSED / NOT REPRODUCED** — tidak ada cacat yang
+perlu diperbaiki, tidak ada consumer terdampak. `M7.3_ARCHITECTURE_AUDIT.md` dan
+`M7.4` tidak diedit (catatan historis), errata ini adalah catatan resminya.
+
 ## [0.14.0] — 2026-11-25
 
 ### Atlas diperluas ke dua puluh layout referensi
