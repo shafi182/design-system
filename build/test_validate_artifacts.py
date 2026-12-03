@@ -261,5 +261,50 @@ class ColorTraversalSemantics(unittest.TestCase):
         )
 
 
+class OfficeDocTypeMapping(unittest.TestCase):
+    """D-1 Option A: each Office theme is validated against its own document type.
+
+    Before P3, ``run_office`` mapped ``theme-scheme.xml`` to the ``consulting``
+    cell, so the professional theme was validated against the wrong document
+    type and passed only because the two cells share every Office slot.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = _load_validator()
+
+    def test_every_office_file_has_its_own_document_type(self):
+        self.assertEqual(
+            set(self.mod.OFFICE_DOC_TYPES),
+            {path.name for path in self.mod.OFFICE_FILES},
+        )
+        self.assertEqual(self.mod.OFFICE_DOC_TYPES["theme-scheme.xml"], "professional")
+        self.assertEqual(self.mod.OFFICE_DOC_TYPES["theme-scheme-consulting.xml"], "consulting")
+        self.assertEqual(self.mod.OFFICE_DOC_TYPES["theme-scheme-adventurous.xml"], "adventurous")
+
+    def test_professional_theme_is_not_validated_as_consulting(self):
+        expected = self.mod._office_expected()
+        professional = dict(expected["professional"])
+        slot = "accent1"
+        professional[slot] = "010203" if professional[slot] != "010203" else "040506"
+        with tempfile.TemporaryDirectory() as tmp:
+            staged = Path(tmp) / "theme-scheme.xml"
+            staged.write_bytes(self.mod.OFFICE_DIR.joinpath("theme-scheme.xml").read_bytes())
+            original_files = self.mod.OFFICE_FILES
+            original_expected = self.mod._office_expected
+            setattr(self.mod, "OFFICE_FILES", [staged])
+            setattr(self.mod, "_office_expected", lambda: {
+                "professional": professional,
+                "adventurous": expected["adventurous"],
+                "consulting": expected["consulting"],
+            })
+            try:
+                status = self.mod.run_office()
+            finally:
+                setattr(self.mod, "OFFICE_FILES", original_files)
+                setattr(self.mod, "_office_expected", original_expected)
+        self.assertEqual(status, 1, "professional theme mismatch was not reported")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -6,6 +6,38 @@ perbaikan visual/kontras = patch.
 
 ## [Unreleased]
 
+### P3 — `consulting` tetap document type, bukan palet ketiga (D-1 Option A)
+
+Keputusan owner: `consulting` adalah document type. Tidak ada palet baru, tidak
+ada alias, tidak ada perubahan nilai token, dan `compat.SUPPORTED_PALETTES` tetap
+`("professional", "adventurous")`. Tiga koreksi kecil menutup dua bug yang lahir
+dari asumsi "dua palet":
+
+- **Kicker docs per document type** (`build/build.py`). Ternary dua nilai membuat
+  setiap dokumen non-professional mendapat deskripsi adventurous, sehingga
+  `dist/docs/index-consulting.html` menyebut `cream / sand / orange / charcoal`
+  padahal tokennya navy/teal. Kini ada satu label per document type; kunci yang
+  hilang melempar `KeyError`, bukan diam-diam meminjam warna document type lain.
+  `build.py` tetap 380 baris / 10 fungsi: tiga baris peta menggantikan dua baris
+  ternary, dan satu baris kosong di dalam `main()` dihapus sebagai pembayaran
+  budget.
+- **Semantik validasi Office** (`build/validate_artifacts.py`). `_office_expected`
+  tidak punya sel `professional`, dan `run_office` memetakan `theme-scheme.xml`
+  ke sel `consulting` — tema professional divalidasi sebagai consulting dan hanya
+  lolos karena kedua sel identik di semua slot Office. Kini ada peta
+  `OFFICE_DOC_TYPES` (berkas → document type), `professional.light` ikut
+  divalidasi, dan berkas tanpa pemetaan gagal tertutup (exit 2) alih-alih
+  meminjam sel lain.
+- **Artefak**: `dist/docs/index-consulting.html` berubah satu baris (kicker).
+  Jumlah berkas `dist/` tetap 16; `EXPECTED_DIST_AGGREGATE` diperbarui ke
+  `3dd5a455…` sebagai konsekuensi yang diminta, bukan pelonggaran gate.
+
+Kontrol regresi baru: `D1DocumentTypeTests` (4 kasus) untuk kicker ketiga
+document type, penolakan `consulting` sebagai palet, dan `overlay.scrim` yang
+tetap berbeda antara professional dan consulting di light/dark; serta
+`OfficeDocTypeMapping` (2 kasus) yang gagal bila tema professional kembali
+divalidasi sebagai consulting.
+
 ### MR-04 — arsip atlas v0 keluar dari `build/`
 
 `build/atlas_v0.py` (715 baris, 42.546 byte, sha256 `640836fc…`) dipindah

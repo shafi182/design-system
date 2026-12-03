@@ -80,7 +80,7 @@ DIST = ROOT / "dist"
 FIXTURE_PATH = BUILD_DIR / "fixtures" / "serialized_tokens_v1.json"
 
 EXPECTED_DIST_FILES = 16
-EXPECTED_DIST_BYTES = 180_776
+EXPECTED_DIST_BYTES = 180_801  # P3 D-1: consulting kicker names navy/teal (+25 B)
 # build.py:main reports ``sum(len(p.read_bytes()))`` — a true byte count, equal
 # to the on-disk total asserted above. (Before F-13 it summed ``read_text()``
 # lengths, i.e. characters, and printed 180,713.)
