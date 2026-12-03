@@ -401,7 +401,27 @@ def add(theme, title, active, elements, footer_note, page):
     SLIDES.append({"theme": theme, "elements": els})
 
 
-FOOT = f"Signal v0.14 · analyst layout · palet {PALETTE}"
+FOOT_PREFIX = "Signal v0.14 · analyst layout · palet "
+
+# Kept for callers that captured the import-time caption (atlas passes A.FOOT);
+# the renderers resolve the palette from the render request, not from this value.
+FOOT = f"{FOOT_PREFIX}{PALETTE}"
+
+
+def foot_for(palette=None):
+    """Return the footer caption naming *palette* (default: render palette)."""
+    return f"{FOOT_PREFIX}{palette or D.PALETTE}"
+
+
+def _footer_text(text):
+    """Resolve a frozen footer caption to the palette being rendered.
+
+    The caption is built when the module is imported, but the palette can be
+    overridden per render (``render_html(palette=...)``) and importers such as
+    atlas render several palettes from one process, so the frozen text must be
+    re-derived from ``D.PALETTE`` at emit time.
+    """
+    return foot_for() if text.startswith(FOOT_PREFIX) else text
 
 # 01 — TABLE
 bx0, by0, bw, bh = body(0, 0)
@@ -749,7 +769,8 @@ def _render_pptx(path: Path, document_appearance: str) -> None:
             tf.word_wrap = True
             tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
             tf.vertical_anchor = MSO_ANCHOR.TOP
-            for i, line in enumerate(el["text"].split("\n")):
+            text = _footer_text(el["text"])
+            for i, line in enumerate(text.split("\n")):
                 p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
                 p.alignment = ALIGN.get(el.get("align", "left"), PP_ALIGN.LEFT)
                 p.line_spacing = el.get("leading", 1.2)
@@ -848,7 +869,8 @@ def el_html(el, theme):
                 f'{el["label"]}</div></div>')
     if el["kind"] == "chart":
         return PV.svg_chart(el, theme)
-    text = el["text"].upper() if el.get("caps") else el["text"]
+    text = _footer_text(el["text"])
+    text = text.upper() if el.get("caps") else text
     text = text.replace("&", "&amp;").replace("<", "&lt;").replace("\n", "<br>")
     return (f'<div style="{base}font-family:\'{D.font_of(el.get("font", "body"))}\';'
             f'font-size:{el["size"]}px;color:{col(el["color"])};'
