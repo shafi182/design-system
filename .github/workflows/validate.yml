@@ -263,5 +263,5 @@ jobs:
         run: python build/validate_artifacts.py --office
       - name: PPTX shape-model validation
         run: python build/validate_artifacts.py --pptx
-      - name: Validator regression suite (17 cases)
+      - name: Validator regression suite (18 cases)
         run: python build/test_validate_artifacts.py

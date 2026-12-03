@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""M8.1 — pipeline / serializer regression suite (23 tests).
+"""M8.1 — pipeline / serializer regression suite (29 tests).
 
-Sections (plan §8.1), 7 + 6 + 5 + 5 = 23:
+Sections (plan §8.1), 7 + 6 + 5 + 5 + 6 = 29:
 
 A. loader / alias semantics (7)
    1  test_missing_token_file_raises_filenotfound
@@ -34,6 +34,14 @@ D. frozen baseline (5)
    22 test_adapter_delegates_to_canonical__not_independent    <- sanity check, NOT evidence
    23 test_strictness_matrix                                  <- rows 1-28 of plan §6.5
 
+E. document-type declaration parity (6)                        <- MR-34 / NF-3, O3
+   24 test_declarations_agree_across_independent_sources
+   25 test_baseline_manifest_is_four_families_by_three_types
+   26 test_cross_check_flags_every_divergent_source
+   27 test_live_module_mutation_is_detected_and_restored
+   28 test_non_literal_structure_declaration_is_rejected
+   29 test_palette_axis_is_a_strict_subset_of_document_types
+
 Baseline independence (plan §6.3). ``fixtures/serialized_tokens_v1.json`` is
 generated once from ``build.css_value`` — the *adapter* — at the pre-unification
 commit, and committed. Test 20 never calls the adapter: it compares
@@ -49,6 +57,12 @@ those expectations inside this one test body (plan §6.6; the 22-test budget in
 outside that M8.1 budget — it was added under MINOR-03 and changes no other
 method's numbering rationale beyond the shift above.
 
+Section E is likewise outside the M8.1 budget. It was added under MR-34 / NF-3
+as O3: MR-34 itself closed as DOCUMENT AND ACCEPT, so the document-type axis
+stays declared literally at each site — no registry, and no derivation from the
+token tree the validators check. Section E only asserts that those independent
+declarations still agree, and fails naming the source that diverged.
+
 Run:
     python build/test_pipeline.py -v
     python -m unittest build.test_pipeline -v
@@ -61,6 +75,7 @@ tree that is removed afterwards.
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import datetime
 import functools
@@ -686,6 +701,223 @@ class TestFrozenBaseline(unittest.TestCase):
                 self.assertIn(canonical_substring, str(ctx.exception))
                 # Adapter must be a pure delegation: identical message for identical name.
                 self.assertEqual(str(adapter_ctx.exception), str(ctx.exception))
+
+
+# ---------------------------------------------------------------- section E
+
+# MR-34 / NF-3 closed as DOCUMENT AND ACCEPT: the document-type axis stays
+# declared literally at each site (no registry, nothing derived from the tree
+# the validators check). Section E is the missing guard — it asserts the
+# independent declarations still agree and names the source that diverged.
+
+if str(BUILD_DIR) not in sys.path:  # gates import their siblings by bare name
+    sys.path.insert(0, str(BUILD_DIR))
+
+compat = _load_module(BUILD_DIR / "compat.py", "compat")
+palette_identity = _load_module(
+    BUILD_DIR / "validate_palette_identity.py", "signal_palette_identity_under_test"
+)
+structure_gate = _load_module(
+    BUILD_DIR / "validate_structure.py", "signal_structure_gate_under_test"
+)
+baseline_generator = _load_module(
+    BUILD_DIR / "gen_baselines.py", "signal_gen_baselines_under_test"
+)
+baseline_verifier = _load_module(
+    BUILD_DIR / "verify_baselines.py", "signal_verify_baselines_under_test"
+)
+baseline_suite = _load_module(
+    BUILD_DIR / "test_verify_baselines.py", "signal_baseline_suite_under_test"
+)
+
+DOC_TYPE_REFERENCE = "validate_palette_identity.DOCUMENT_TYPES"
+DOC_TYPE_SOURCES = (
+    DOC_TYPE_REFERENCE,
+    "validate_palette_identity.CSS_FILES",
+    "validate_structure.expected_keys",
+    "tokens/semantic glob",
+    "gen_baselines.ARTIFACTS",
+    "verify_baselines._EXPECTED_*",
+    "test_verify_baselines.EXPECTED_ARTIFACTS",
+)
+
+
+def _literal_assignment(path: Path, name: str):
+    """Return the single literal assigned to *name* anywhere in *path*.
+
+    Raises if the declaration is no longer a literal — e.g. someone starts
+    deriving it from the token tree it is supposed to check. The parity guard
+    compares declarations, never a value computed from the artifact under
+    validation (F-3 §6.2 G2).
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign):
+            continue
+        for target in node.targets:
+            if isinstance(target, ast.Name) and target.id == name:
+                try:
+                    found.append(ast.literal_eval(node.value))
+                except ValueError as exc:
+                    raise AssertionError(
+                        f"{path.name}: {name!r} is no longer a literal declaration ({exc}); "
+                        "the parity guard compares declarations, not derived values"
+                    ) from exc
+    if len(found) != 1:
+        raise AssertionError(
+            f"{path.name}: expected exactly one literal assignment to {name!r}, "
+            f"found {len(found)}"
+        )
+    return found[0]
+
+
+def _artifact_doc_types(keys) -> frozenset[str]:
+    """Document type is the trailing ``-`` segment of an artifact key or stem."""
+    return frozenset(str(key).rsplit("-", 1)[-1] for key in keys)
+
+
+def _document_type_sources() -> dict[str, frozenset[str]]:
+    """Collect every independent declaration of the document-type axis."""
+    expected_keys = _literal_assignment(BUILD_DIR / "validate_structure.py", "expected_keys")
+    return {
+        DOC_TYPE_REFERENCE: frozenset(palette_identity.DOCUMENT_TYPES),
+        "validate_palette_identity.CSS_FILES": frozenset(palette_identity.CSS_FILES),
+        "validate_structure.expected_keys": frozenset(
+            key.rsplit(".", 1)[0] for key in expected_keys
+        ),
+        "tokens/semantic glob": frozenset(
+            path.name.split(".")[0] for path in (TOKENS / "semantic").glob("*.tokens.json")
+        ),
+        "gen_baselines.ARTIFACTS": _artifact_doc_types(
+            Path(path).stem for path in baseline_generator.ARTIFACTS
+        ),
+        # The manifest is split by nullness, so the axis lives in the union:
+        # consulting artifacts are the ones baselines.json records as null.
+        "verify_baselines._EXPECTED_*": _artifact_doc_types(
+            set(baseline_verifier._EXPECTED_NULL_KEYS)
+            | set(baseline_verifier._EXPECTED_NON_NULL_KEYS)
+        ),
+        "test_verify_baselines.EXPECTED_ARTIFACTS": _artifact_doc_types(
+            baseline_suite.EXPECTED_ARTIFACTS
+        ),
+    }
+
+
+def _document_type_divergences(sources: dict[str, frozenset[str]]) -> list[str]:
+    """One diagnostic line per source whose set differs from the reference."""
+    reference = sources[DOC_TYPE_REFERENCE]
+    problems = []
+    for name, declared in sources.items():
+        if name == DOC_TYPE_REFERENCE:
+            continue
+        missing = sorted(reference - declared)
+        extra = sorted(declared - reference)
+        if missing or extra:
+            problems.append(
+                f"{name}: missing {missing} / extra {extra} "
+                f"(reference {DOC_TYPE_REFERENCE} = {sorted(reference)})"
+            )
+    return problems
+
+
+class TestDocumentTypeDeclarations(unittest.TestCase):
+    """MR-34 / NF-3 O3 — the document-type axis is declared in several places on
+    purpose. This suite proves those declarations still agree; it never feeds a
+    derived value back into any validator."""
+
+    def test_declarations_agree_across_independent_sources(self):
+        sources = _document_type_sources()
+        self.assertEqual(tuple(sources), DOC_TYPE_SOURCES)
+        problems = _document_type_divergences(sources)
+        self.assertEqual(
+            problems, [], "document-type declarations diverged:\n" + "\n".join(problems)
+        )
+        self.assertEqual(
+            sorted(sources[DOC_TYPE_REFERENCE]), ["adventurous", "consulting", "professional"]
+        )
+
+    def test_baseline_manifest_is_four_families_by_three_types(self):
+        keys = set(baseline_verifier._EXPECTED_BASELINE_KEYS)
+        self.assertEqual(len(keys), 12)
+        families: dict[str, set[str]] = {}
+        for key in keys:
+            family, _, doc_type = key.rpartition("-")
+            families.setdefault(family, set()).add(doc_type)
+        self.assertEqual(
+            sorted(families), ["analyst", "pitch-deck", "preview", "preview-analyst"]
+        )
+        for family, declared in families.items():
+            with self.subTest(family=family):
+                self.assertEqual(declared, set(palette_identity.DOCUMENT_TYPES))
+        null_keys = set(baseline_verifier._EXPECTED_NULL_KEYS)
+        non_null_keys = set(baseline_verifier._EXPECTED_NON_NULL_KEYS)
+        self.assertEqual(null_keys & non_null_keys, set())
+        self.assertEqual(null_keys | non_null_keys, keys)
+        self.assertEqual(
+            _artifact_doc_types(null_keys), {"consulting"}, "null contract is consulting-only"
+        )
+        generated = {Path(path).stem: Path(path).name for path in baseline_generator.ARTIFACTS}
+        self.assertEqual(set(generated), keys)
+        self.assertEqual(generated, dict(baseline_suite.EXPECTED_ARTIFACTS))
+
+    def test_cross_check_flags_every_divergent_source(self):
+        base = _document_type_sources()
+        for name in DOC_TYPE_SOURCES:
+            if name == DOC_TYPE_REFERENCE:
+                continue
+            with self.subTest(source=name, mutation="drop-consulting"):
+                mutated = dict(base)
+                mutated[name] = base[name] - {"consulting"}
+                problems = _document_type_divergences(mutated)
+                self.assertTrue(any(p.startswith(f"{name}:") for p in problems), problems)
+                self.assertIn("consulting", " ".join(problems))
+            with self.subTest(source=name, mutation="add-editorial"):
+                mutated = dict(base)
+                mutated[name] = base[name] | {"editorial"}
+                problems = _document_type_divergences(mutated)
+                self.assertTrue(any(p.startswith(f"{name}:") for p in problems), problems)
+                self.assertIn("editorial", " ".join(problems))
+        with self.subTest(source=DOC_TYPE_REFERENCE, mutation="add-editorial"):
+            mutated = dict(base)
+            mutated[DOC_TYPE_REFERENCE] = base[DOC_TYPE_REFERENCE] | {"editorial"}
+            problems = _document_type_divergences(mutated)
+            self.assertEqual(len(problems), len(DOC_TYPE_SOURCES) - 1, problems)
+
+    def test_live_module_mutation_is_detected_and_restored(self):
+        original = palette_identity.CSS_FILES
+        try:
+            setattr(
+                palette_identity, "CSS_FILES", {**original, "editorial": "tokens-editorial.css"}
+            )
+            problems = _document_type_divergences(_document_type_sources())
+        finally:
+            setattr(palette_identity, "CSS_FILES", original)
+        self.assertTrue(
+            any(p.startswith("validate_palette_identity.CSS_FILES:") for p in problems), problems
+        )
+        self.assertIn("editorial", " ".join(problems))
+        self.assertEqual(_document_type_divergences(_document_type_sources()), [])
+
+    def test_non_literal_structure_declaration_is_rejected(self):
+        with _TempDir("mr34_literal_") as tmp:
+            fake = tmp / "validate_structure.py"
+            fake.write_text(
+                "def check():\n    expected_keys = sorted(['professional.light'])\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(AssertionError) as ctx:
+                _literal_assignment(fake, "expected_keys")
+            self.assertIn("no longer a literal declaration", str(ctx.exception))
+
+    def test_palette_axis_is_a_strict_subset_of_document_types(self):
+        palettes = frozenset(compat.SUPPORTED_PALETTES)
+        doc_types = frozenset(palette_identity.DOCUMENT_TYPES)
+        self.assertEqual(sorted(palettes), ["adventurous", "professional"])
+        self.assertTrue(palettes < doc_types)
+        self.assertEqual(sorted(doc_types - palettes), ["consulting"])
+        with self.assertRaises(ValueError):
+            compat.validate_palette("consulting")
 
 
 # ---------------------------------------------------------------- baseline emitter
