@@ -81,11 +81,9 @@ FIXTURE_PATH = BUILD_DIR / "fixtures" / "serialized_tokens_v1.json"
 
 EXPECTED_DIST_FILES = 16
 EXPECTED_DIST_BYTES = 180_776
-# build.py:main reports ``sum(len(p.read_text()))`` — a *character* count, not a
-# byte count. The 16 generated files contain 63 non-ASCII characters, so the
-# printed figure is 180,713 while the on-disk total is 180,776 bytes. Both are
-# asserted below; the printer is out of M8.1 scope (see report, F-13).
-EXPECTED_DIST_REPORTED_CHARS = 180_713
+# build.py:main reports ``sum(len(p.read_bytes()))`` — a true byte count, equal
+# to the on-disk total asserted above. (Before F-13 it summed ``read_text()``
+# lengths, i.e. characters, and printed 180,713.)
 CELLS = (
     "adventurous.dark",
     "adventurous.light",
@@ -360,7 +358,7 @@ class TestEndToEndBuild(unittest.TestCase):
         self.assertEqual(sum(len(body) for body in produced.values()), EXPECTED_DIST_BYTES)
         self.assertEqual([name for name in expected if produced.get(name) != expected[name]], [])
         self.assertIn(
-            f"wrote {EXPECTED_DIST_FILES} files, {EXPECTED_DIST_REPORTED_CHARS:,} bytes into dist/",
+            f"wrote {EXPECTED_DIST_FILES} files, {EXPECTED_DIST_BYTES:,} bytes into dist/",
             out,
         )
 
@@ -485,7 +483,7 @@ class TestFrozenBaseline(unittest.TestCase):
             scratch = Path(tempfile.mkdtemp(prefix="m8_1_mismatches_"))
             artifact = scratch / "mismatches.json"
             artifact.write_text(json.dumps(mismatches, indent=2) + "\n", encoding="utf-8")
-            for row in mismatches[:20]:
+            for row in mismatches:
                 print(f"  {row['cell']} {row['name']}: expected {row['expected']!r} got {row['actual']!r}")
             print(f"  mismatches.json: {artifact}")
 
