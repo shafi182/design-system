@@ -6,6 +6,15 @@ perbaikan visual/kontras = patch.
 
 ## [Unreleased]
 
+### MR-04 — arsip atlas v0 keluar dari `build/`
+
+`build/atlas_v0.py` (715 baris, 42.546 byte, sha256 `640836fc…`) dipindah
+byte-per-byte ke `docs/archive/atlas_v0.py`. Tidak ada satu byte pun yang
+berubah: blob Git-nya tetap `1642e594…`, identik dengan `build/atlas.py` di
+v0.12. Yang berubah hanya lokasinya — berkas itu bukan modul build lagi, tidak
+bisa diimpor dari `build/`, tidak dijalankan gate atau CI, dan tidak bisa lagi
+menimpa artefak atlas resmi. Atlas aktif tetap `build/atlas.py`.
+
 ### M3 — palet dan appearance dipisah
 
 Palet dan appearance kini dua dimensi independen. Tidak ada token baru, tidak ada
@@ -64,7 +73,7 @@ disentuh sama sekali — hanya bentuk, komposisi, dan tipografi.
 
 Bukan penambahan shape — katalog atlas diganti total. Sepuluh layout klien
 ditranskrip ulang, satu slide per layout. 57 shape lama tetap ada di
-`build/shapes.py` dan atlas lamanya diarsipkan di `build/atlas_v0.py`.
+`build/shapes.py` dan atlas lamanya diarsipkan di `docs/archive/atlas_v0.py`.
 
 - `build/refs.py` baru — `twin_pyramid_flow` (SCT 590), `matrix_grid` (ESG 562),
   `ring_list` (588 + premier franchise), `ring_stats` (fortress risk),

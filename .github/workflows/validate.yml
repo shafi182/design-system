@@ -227,6 +227,14 @@ jobs:
         run: python build/validate_html_portability.py
       - name: Analyst footer palette guard (NF-P4-1)
         run: python build/validate_footer_palette.py
+      - name: Archived atlas stays out of build/ (MR-04)
+        run: |
+          if [ -e build/atlas_v0.py ]; then
+            echo "build/atlas_v0.py is a historical archive — it lives at docs/archive/atlas_v0.py and must not be a build module."
+            exit 1
+          fi
+          test -f docs/archive/atlas_v0.py
+          test "$(sha256sum docs/archive/atlas_v0.py | cut -d' ' -f1)" = "640836fc3f67ed012d6abc0a571fa9699c530dcbfb69872f1f660eb51b6b12c4"
       - name: Build checks (token schema, aliases, WCAG contrast)
         run: python build/build.py --check
       - name: Structure validation (resolved tokens + CSS output)

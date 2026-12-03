@@ -4,7 +4,8 @@
 Reset 2026-11-25: the catalogue now follows the nine client references
 (SCT 590, ESG 562, investing 588, fortress risk, premier franchise, B2B/B2C
 channels, Ford IP 195, BCG 69, luxury 2nd-hand 66, MGI). The earlier 57-shape
-catalogue is preserved verbatim in `build/atlas_v0.py` and `build/shapes.py`.
+catalogue still lives in `build/shapes.py`; its pre-v0.13 deck is archived
+byte-for-byte at `docs/archive/atlas_v0.py` (not importable, not a build entry point).
 
     python build/atlas.py professional
     python build/atlas.py adventurous
